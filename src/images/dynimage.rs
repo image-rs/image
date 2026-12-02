@@ -1117,6 +1117,16 @@ impl DynamicImage {
         dynamic_map!(*self, ref mut p, imageops::invert(p));
     }
 
+    /// Invert the alpha channel of this image.
+    /// This method operates inplace.
+    ///
+    /// The color channels are left untouched, and images without an alpha channel are
+    /// unchanged. This method operates on pixel channel values directly without taking into
+    /// account color space data.
+    pub fn invert_alpha(&mut self) {
+        dynamic_map!(*self, ref mut p, imageops::invert_alpha(p));
+    }
+
     /// Resize this image using the specified filter algorithm.
     /// The image's aspect ratio is preserved.
     /// The image is scaled to the maximum possible size that fits

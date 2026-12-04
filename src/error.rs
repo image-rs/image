@@ -654,6 +654,29 @@ mod tests {
     }
 
     #[test]
+    fn unknown_hint_with_underlying_uses_plain_display() {
+        let err = DecodingError::new(ImageFormatHint::Unknown, StubError("the underlying cause"));
+
+        assert_eq!(err.to_string(), "Format error");
+        assert_eq!(
+            chain_string(&err).matches("the underlying cause").count(),
+            1,
+            "underlying message appears exactly once in the chain: {}",
+            chain_string(&err),
+        );
+
+        let err = EncodingError::new(ImageFormatHint::Unknown, StubError("the underlying cause"));
+
+        assert_eq!(err.to_string(), "Format error encoding `Unknown`");
+        assert_eq!(
+            chain_string(&err).matches("the underlying cause").count(),
+            1,
+            "underlying message appears exactly once in the chain: {}",
+            chain_string(&err),
+        );
+    }
+
+    #[test]
     fn decoding_error_without_underlying_unchanged() {
         let err = DecodingError::from_format_hint(ImageFormatHint::Unknown);
         assert_eq!(err.to_string(), "Format error");

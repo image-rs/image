@@ -170,3 +170,31 @@ fn test_read_avif_compatible_brands() -> Result<(), image::ImageError> {
 
     Ok(())
 }
+
+#[test]
+#[cfg(all(feature = "avif", feature = "avif-native"))]
+fn test_read_avif_strict_spec_compliance() -> Result<(), image::ImageError> {
+    use image::{DynamicImage, ImageFormat, ImageReaderOptions, RgbImage, SpecCompliance};
+    use std::io::Cursor;
+
+    let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, image::Rgb([255, 0, 0])));
+    let mut data = Vec::new();
+    image.write_to(&mut Cursor::new(&mut data), ImageFormat::Avif)?;
+    let mut reader = ImageReaderOptions::with_format(Cursor::new(&data), ImageFormat::Avif);
+    reader.set_spec_compliance(SpecCompliance::Strict);
+    assert_eq!(reader.into_dimensions()?, (1, 1));
+
+    // An essential clean aperture crops the 16×16 image to its central 8×8 pixels.
+    let data = include_bytes!("assets/avif/clean-aperture.avif");
+    let reader = ImageReaderOptions::with_format(Cursor::new(data), ImageFormat::Avif);
+    assert!(reader.into_decoder().is_ok());
+
+    let mut reader = ImageReaderOptions::with_format(Cursor::new(data), ImageFormat::Avif);
+    reader.set_spec_compliance(SpecCompliance::Strict);
+    assert!(
+        matches!(reader.into_decoder(), Err(image::ImageError::Decoding(_))),
+        "strict decoding should reject the unsupported essential clean aperture"
+    );
+
+    Ok(())
+}

@@ -198,7 +198,10 @@ impl<'a, R: 'a + BufRead + Seek> ImageReaderOptions<R> {
         // Default is unreachable if all features are supported.
         Ok(match format {
             #[cfg(feature = "avif-native")]
-            ImageFormat::Avif => Box::new(avif::AvifDecoder::new(reader)?),
+            ImageFormat::Avif => Box::new(avif::AvifDecoder::with_spec_compliance(
+                reader,
+                spec_compliance,
+            )?),
             #[cfg(feature = "png")]
             ImageFormat::Png => Box::new(png::PngDecoder::new(reader)),
             #[cfg(feature = "gif")]

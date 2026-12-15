@@ -5,7 +5,9 @@ use crate::error::{
 };
 use crate::io::{DecodedImageAttributes, DecoderPreparedImage};
 use crate::metadata::Orientation;
-use crate::{ColorType, ImageDecoder, ImageError, ImageFormat, ImageResult, Limits};
+use crate::{
+    ColorType, ImageDecoder, ImageError, ImageFormat, ImageResult, Limits, SpecCompliance,
+};
 ///
 /// The [AVIF] specification defines an image derivative of the AV1 bitstream, an open video codec.
 ///
@@ -91,8 +93,17 @@ impl Error for AvifDecoderError {}
 
 impl<R: Read> AvifDecoder<R> {
     /// Create a new decoder that reads its input from `r`.
-    pub fn new(mut r: R) -> ImageResult<Self> {
-        let ctx = read_avif(&mut r, ParseStrictness::Permissive).map_err(error_map)?;
+    pub fn new(r: R) -> ImageResult<Self> {
+        Self::with_spec_compliance(r, SpecCompliance::default())
+    }
+
+    pub(crate) fn with_spec_compliance(mut r: R, spec: SpecCompliance) -> ImageResult<Self> {
+        let strictness = match spec {
+            SpecCompliance::Lenient => ParseStrictness::Permissive,
+            // Enforce mandatory requirements without treating recommendations as errors.
+            SpecCompliance::Strict => ParseStrictness::Normal,
+        };
+        let ctx = read_avif(&mut r, strictness).map_err(error_map)?;
         let coded = ctx.primary_item_coded_data().unwrap_or_default();
 
         let mut primary_decoder = dav1d::Decoder::new().map_err(error_map)?;

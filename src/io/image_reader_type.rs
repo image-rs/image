@@ -818,6 +818,9 @@ impl<'stream> ImageReader<'stream> {
     /// [`ImageDecoder::read_image`] with kind set to [`None`](crate::io::SequenceControl::None),
     /// which is also treated as end of stream. This may be used by decoders which can not
     /// determine the number of images in advance.
+    ///
+    /// Every decoded frame counts towards the memory limit of the reader, even if an earlier frame
+    /// was already dropped. Use [`Self::set_limits`] to raise the limit for long animations.
     pub fn into_frames(mut self) -> Frames<'stream> {
         fn is_end_reached(err: &ImageError) -> bool {
             if let ImageError::Parameter(ref param_err) = err {

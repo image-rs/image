@@ -245,9 +245,12 @@ fn write_buffer(
 
     match color_type {
         ExtendedColorType::Rgb32F => {
-            Image // TODO compression method zip??
-                ::from_channels(
+            // ZIP instead of the exr crate's RLE default: RLE barely
+            // compresses continuous-tone float data, so re-encoding a
+            // decoded image could grow the file several times over.
+            Image::from_encoded_channels(
                 (width, height),
+                Encoding::SMALL_LOSSLESS,
                 SpecificChannels::rgb(|pixel: Vec2<usize>| {
                     let pixel_index = pixel.flat_index_for_size(Vec2(width, height));
                     let start_byte = pixel_index * bytes_per_pixel;
@@ -266,9 +269,9 @@ fn write_buffer(
         }
 
         ExtendedColorType::Rgba32F => {
-            Image // TODO compression method zip??
-                ::from_channels(
+            Image::from_encoded_channels(
                 (width, height),
+                Encoding::SMALL_LOSSLESS,
                 SpecificChannels::rgba(|pixel: Vec2<usize>| {
                     let pixel_index = pixel.flat_index_for_size(Vec2(width, height));
                     let start_byte = pixel_index * bytes_per_pixel;
@@ -499,6 +502,23 @@ mod test {
         let decoded_image = read_as_rgb_image(Cursor::new(bytes)).unwrap();
 
         debug_assert_eq!(generated_image, decoded_image);
+    }
+
+    #[test]
+    fn encoded_with_zip_compression() {
+        // RLE barely compresses continuous-tone float data, so re-encoding a
+        // decoded image used to grow the file several times over.
+        let generated_image: Rgb32FImage =
+            ImageBuffer::from_fn(64, 64, |x, y| Rgb([x as f32 / 64.0, y as f32 / 64.0, 0.5]));
+
+        let mut bytes = vec![];
+        write_rgb_image(Cursor::new(&mut bytes), &generated_image).unwrap();
+
+        let meta = MetaData::read_from_buffered(Cursor::new(&bytes), false).unwrap();
+        assert_eq!(meta.headers[0].compression, Compression::ZIP16);
+
+        let decoded_image = read_as_rgb_image(Cursor::new(bytes)).unwrap();
+        assert_eq!(generated_image, decoded_image);
     }
 
     #[test]

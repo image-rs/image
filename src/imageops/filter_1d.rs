@@ -336,6 +336,7 @@ where
 
     let length = scanned_kernel.len();
     let half_len = length / 2;
+    let center_offset = half_len.max(1);
 
     let hc = scanned_kernel[half_len];
 
@@ -345,7 +346,7 @@ where
         let v_cx = x * 4;
         let src = &src[v_cx..];
 
-        let chunk = &src[half_len * N..half_len * N + 4];
+        let chunk = &src[center_offset * N..center_offset * N + 4];
 
         let mut k0 = chunk[0].as_() * hc;
         let mut k1 = chunk[1].as_() * hc;
@@ -376,7 +377,7 @@ where
         let v_cx = x + dzx;
         let src = &src[v_cx..];
 
-        let mut k0 = src[half_len * N].as_() * hc;
+        let mut k0 = src[center_offset * N].as_() * hc;
 
         for (i, &coeff) in scanned_kernel.iter().take(half_len).enumerate() {
             let other_side = length - i - 1;
@@ -670,7 +671,9 @@ where
         return Ok(());
     }
 
-    if column_kernel.len() < RING_QUEUE_CIRCULAR_CUTOFF {
+    // The ring queue needs at least two rows to rotate; use the general path
+    // for a one-tap vertical kernel.
+    if column_kernel.len() > 1 && column_kernel.len() < RING_QUEUE_CIRCULAR_CUTOFF {
         return filter_2d_separable_ring_queue::<T, I, N>(
             image,
             destination,

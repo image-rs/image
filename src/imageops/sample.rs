@@ -713,7 +713,7 @@ where
             }
         }
 
-        ((right - left) as u64 / STEP_SIZE as u64) * ((top - bottom) as u64 / STEP_SIZE as u64)
+        (right - left).div_ceil(STEP_SIZE) as u64 * (top - bottom).div_ceil(STEP_SIZE) as u64
     } else {
         // standard case where all pixels are summed directly
         for y in bottom..top {
@@ -1931,6 +1931,15 @@ mod tests {
         assert!(result.into_raw().into_iter().all(|c| c == 0));
         let result = resize(&empty, 256, 256, FilterType::Lanczos3);
         assert!(result.into_raw().into_iter().all(|c| c == 0));
+    }
+
+    #[test]
+    fn thumbnail_counts_partial_tiles() {
+        let pixel = crate::Luma([37u8]);
+        for (width, height) in [(65_537, 1), (257, 256), (257, 257)] {
+            let image = ImageBuffer::from_pixel(width, height, pixel);
+            assert_eq!(super::thumbnail(&image, 1, 1)[(0, 0)], pixel);
+        }
     }
 
     #[test]

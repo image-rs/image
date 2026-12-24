@@ -128,10 +128,10 @@ impl<R: BufRead + Seek> ImageDecoder for GifDecoder<R> {
     fn animation_attributes(&mut self) -> Option<DecodedAnimationAttributes> {
         let decoder = self.ensure_decoder().ok()?;
         let loop_count = match decoder.repeat() {
-            gif::Repeat::Finite(n @ 1..) => {
-                LoopCount::Finite(NonZeroU32::new(n.into()).expect("repeat is non-zero"))
+            gif::Repeat::Finite(n) => {
+                LoopCount::Finite(NonZeroU32::new(u32::from(n) + 1).expect("n + 1 is non-zero"))
             }
-            gif::Repeat::Finite(0) | gif::Repeat::Infinite => LoopCount::Infinite,
+            gif::Repeat::Infinite => LoopCount::Infinite,
         };
 
         Some(DecodedAnimationAttributes { loop_count })

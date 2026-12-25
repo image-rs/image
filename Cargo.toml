@@ -20,7 +20,6 @@ readme = "README.md"
 # crates.io metadata
 documentation = "https://docs.rs/image"
 repository = "https://github.com/image-rs/image"
-homepage = "https://github.com/image-rs/image"
 categories = ["multimedia::images", "multimedia::encoding", "encoding"]
 
 # Crate build related

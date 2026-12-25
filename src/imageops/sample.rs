@@ -1670,7 +1670,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{resize, sample_bilinear, sample_nearest, FilterType};
+    use super::{
+        blur, blur_advanced, resize, sample_bilinear, sample_nearest, FilterType,
+        GaussianBlurParameters,
+    };
     use crate::{GenericImageView, ImageBuffer, RgbImage};
     #[cfg(feature = "benchmarks")]
     use test;
@@ -1803,6 +1806,17 @@ mod tests {
         assert_eq!(sample_nearest(&img, 0.0, 0.5), Some(Rgba([0, 255, 0, 0])));
         assert_eq!(sample_nearest(&img, 0.5, 1.0), Some(Rgba([0, 0, 0, 255])));
         assert_eq!(sample_nearest(&img, 1.0, 0.5), Some(Rgba([0, 0, 0, 255])));
+    }
+
+    #[test]
+    fn test_blur_with_one_element_kernel_is_identity() {
+        let image = crate::GrayImage::from_fn(4, 3, |x, y| crate::Luma([(10 + x + 4 * y) as u8]));
+
+        assert_eq!(blur(&image, 0.4).as_raw(), image.as_raw());
+        assert_eq!(
+            blur_advanced(&image, GaussianBlurParameters::new_from_radius(0.5)).as_raw(),
+            image.as_raw()
+        );
     }
 
     #[bench]

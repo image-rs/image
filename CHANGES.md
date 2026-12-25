@@ -21,6 +21,9 @@ Features:
 Structural changes:
   - Increased MSRV to 1.88.0 (from 1.85.0)
 
+Bug fixes:
+ - Fix Gaussian blur with a one-element kernel shifting and zeroing image pixels (#3165)
+
 ### Version 0.25.9
 
 Features:

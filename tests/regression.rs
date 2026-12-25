@@ -236,6 +236,17 @@ fn resizing_with_catmul() {
     let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
     let mut resizable = image.clone();
     resizable.resize_exact(nw, nh, FilterType::CatmullRom);
+
+    if resizable != expected {
+        resizable
+            .pixels()
+            .zip(expected.pixels())
+            .map(|((x, y, a), (_, _, b))| (x, y, a, b))
+            .filter(|(_, _, a, b)| a != b)
+            .for_each(|(x, y, a, b)| {
+                println!("x:{x:<3} y:{y:<3} exp:{b:>3?} act:{a:>3?}");
+            });
+    }
     assert_eq!(resizable, expected, "Output (resized, target): {:?}", {
         let path = base.join("output/image/resize-with-alpha-original-half-size.png");
         save_image(&path, &resizable).unwrap();

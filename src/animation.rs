@@ -22,6 +22,13 @@ impl<'a> Frames<'a> {
     /// If en error is encountered that error is returned instead.
     ///
     /// Note: This is equivalent to `Frames::collect::<ImageResult<Vec<Frame>>>()`
+    ///
+    /// # Memory limits
+    ///
+    /// This keeps all frames in memory at once. Frames from
+    /// [`ImageReader::into_frames`](crate::ImageReader::into_frames) count towards the memory limit
+    /// of the reader, so a long animation returns an [`ImageError::Limits`](crate::ImageError::Limits)
+    /// error once the limit is reached. The memory used by the `Vec` itself is not counted.
     pub fn collect_frames(self) -> ImageResult<Vec<Frame>> {
         self.collect()
     }

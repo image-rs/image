@@ -481,14 +481,9 @@ impl Error for ParameterError {
 
 impl fmt::Display for EncodingError {
     fn fmt(&self, fmt: &mut fmt::Formatter) -> Result<(), fmt::Error> {
-        match &self.underlying {
-            Some(underlying) => write!(
-                fmt,
-                "Format error encoding {}:\n{}",
-                self.format, underlying,
-            ),
-            None => write!(fmt, "Format error encoding {}", self.format,),
-        }
+        // The underlying error is returned from `source` instead of being
+        // repeated here, so that error chains do not print its message twice.
+        write!(fmt, "Format error encoding {}", self.format)
     }
 }
 
@@ -503,14 +498,11 @@ impl Error for EncodingError {
 
 impl fmt::Display for DecodingError {
     fn fmt(&self, fmt: &mut fmt::Formatter) -> Result<(), fmt::Error> {
-        match &self.underlying {
-            None => match self.format {
-                ImageFormatHint::Unknown => write!(fmt, "Format error"),
-                _ => write!(fmt, "Format error decoding {}", self.format),
-            },
-            Some(underlying) => {
-                write!(fmt, "Format error decoding {}: {}", self.format, underlying)
-            }
+        // The underlying error is returned from `source` instead of being
+        // repeated here, so that error chains do not print its message twice.
+        match self.format {
+            ImageFormatHint::Unknown => write!(fmt, "Format error"),
+            _ => write!(fmt, "Format error decoding {}", self.format),
         }
     }
 }
@@ -600,5 +592,105 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
 
         assert_send_sync::<ImageError>();
+    }
+
+    #[derive(Debug)]
+    struct StubError(&'static str);
+
+    impl fmt::Display for StubError {
+        fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt.write_str(self.0)
+        }
+    }
+
+    impl Error for StubError {}
+
+    /// Render an error the way anyhow's `{:#}` does: each link of the
+    /// `source()` chain printed once, joined with `: `.
+    fn chain_string(err: &(dyn Error + 'static)) -> String {
+        let mut parts = vec![err.to_string()];
+        let mut source = err.source();
+        while let Some(err) = source {
+            parts.push(err.to_string());
+            source = err.source();
+        }
+        parts.join(": ")
+    }
+
+    #[test]
+    fn decoding_error_does_not_repeat_underlying_in_display() {
+        let err = DecodingError::new(
+            ImageFormatHint::Exact(ImageFormat::Jpeg),
+            StubError("the underlying cause"),
+        );
+
+        assert_eq!(err.to_string(), "Format error decoding Jpeg");
+        let source = err.source().expect("underlying error is the source");
+        assert_eq!(source.to_string(), "the underlying cause");
+        assert_eq!(
+            chain_string(&err).matches("the underlying cause").count(),
+            1,
+            "underlying message appears exactly once in the chain: {}",
+            chain_string(&err),
+        );
+    }
+
+    #[test]
+    fn encoding_error_does_not_repeat_underlying_in_display() {
+        let err = EncodingError::new(
+            ImageFormatHint::Exact(ImageFormat::Jpeg),
+            StubError("the underlying cause"),
+        );
+
+        assert_eq!(err.to_string(), "Format error encoding Jpeg");
+        let source = err.source().expect("underlying error is the source");
+        assert_eq!(source.to_string(), "the underlying cause");
+        assert_eq!(
+            chain_string(&err).matches("the underlying cause").count(),
+            1,
+            "underlying message appears exactly once in the chain: {}",
+            chain_string(&err),
+        );
+    }
+
+    #[test]
+    fn unknown_hint_with_underlying_uses_plain_display() {
+        let err = DecodingError::new(ImageFormatHint::Unknown, StubError("the underlying cause"));
+
+        assert_eq!(err.to_string(), "Format error");
+        assert_eq!(
+            chain_string(&err).matches("the underlying cause").count(),
+            1,
+            "underlying message appears exactly once in the chain: {}",
+            chain_string(&err),
+        );
+
+        let err = EncodingError::new(ImageFormatHint::Unknown, StubError("the underlying cause"));
+
+        assert_eq!(err.to_string(), "Format error encoding `Unknown`");
+        assert_eq!(
+            chain_string(&err).matches("the underlying cause").count(),
+            1,
+            "underlying message appears exactly once in the chain: {}",
+            chain_string(&err),
+        );
+    }
+
+    #[test]
+    fn decoding_error_without_underlying_unchanged() {
+        let err = DecodingError::from_format_hint(ImageFormatHint::Unknown);
+        assert_eq!(err.to_string(), "Format error");
+        assert!(err.source().is_none());
+
+        let err = DecodingError::from_format_hint(ImageFormatHint::Exact(ImageFormat::Jpeg));
+        assert_eq!(err.to_string(), "Format error decoding Jpeg");
+        assert!(err.source().is_none());
+    }
+
+    #[test]
+    fn encoding_error_without_underlying_unchanged() {
+        let err = EncodingError::from_format_hint(ImageFormatHint::Exact(ImageFormat::Jpeg));
+        assert_eq!(err.to_string(), "Format error encoding Jpeg");
+        assert!(err.source().is_none());
     }
 }

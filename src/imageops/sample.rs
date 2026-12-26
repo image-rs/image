@@ -693,27 +693,30 @@ where
     // To prevent overflow and guarantee correctness even in edge cases, huge blocks need to be
     // detected and split into smaller blocks.
     let sample_count = if pixel_count > 256 * 256 {
-        // edge case where huge blocks need to be split into smaller blocks
-        // Blocks are currently split into 256x256 sub-blocks (or smaller).
-        // Note that this does not make overflow impossible. It simply adds 16 bits of headroom.
-        // So u8 now supports blocks with up to 2^40 pixels and u16 supports blocks with up to 2^32 pixels.
-        // This should be enough to prevent overflow in practice.
-        const STEP_SIZE: u32 = 256;
+        // Edge case where huge blocks need to be split into smaller blocks.
+        // Partition each axis into approximately equal sub-blocks of at most
+        // STEP_SIZE pixels so every sub-block receives nearly equal weight.
+        // This adds 16 bits of headroom (u8 supports up to 2^40 pixels and
+        // u16 supports up to 2^32 pixels).
+        const STEP_SIZE: u64 = 256;
 
-        for y in (bottom..top).step_by(STEP_SIZE as usize) {
-            for x in (left..right).step_by(STEP_SIZE as usize) {
-                let k = thumbnail_sample_block(
-                    image,
-                    x,
-                    x.saturating_add(STEP_SIZE).min(right),
-                    y,
-                    y.saturating_add(STEP_SIZE).min(top),
-                );
+        let len_x = (right - left) as u64;
+        let len_y = (top - bottom) as u64;
+        let count_x = len_x.div_ceil(STEP_SIZE);
+        let count_y = len_y.div_ceil(STEP_SIZE);
+
+        for iy in 0..count_y {
+            let sub_bottom = bottom + ((len_y * iy) / count_y) as u32;
+            let sub_top = bottom + ((len_y * (iy + 1)) / count_y) as u32;
+            for ix in 0..count_x {
+                let sub_left = left + ((len_x * ix) / count_x) as u32;
+                let sub_right = left + ((len_x * (ix + 1)) / count_x) as u32;
+                let k = thumbnail_sample_block(image, sub_left, sub_right, sub_bottom, sub_top);
                 sum.add_pixel(k);
             }
         }
 
-        ((right - left) as u64 / STEP_SIZE as u64) * ((top - bottom) as u64 / STEP_SIZE as u64)
+        count_x * count_y
     } else {
         // standard case where all pixels are summed directly
         for y in bottom..top {
@@ -1937,11 +1940,39 @@ mod tests {
     fn thumbnail_huge_block() {
         // 4096 * 4113 * 255 barely overflows 2^32, so it would trigger a bug if large blocks were not handled
         let huge_u8 = ImageBuffer::from_pixel(4096, 4113, crate::Luma([255_u8]));
-        super::thumbnail(&huge_u8, 1, 1);
+        assert_eq!(super::thumbnail(&huge_u8, 1, 1)[(0, 0)], crate::Luma([255]));
 
         // 1024^2 * 65535 obviously overflows 2^32
         let huge_u16 = ImageBuffer::from_pixel(1024, 1024, crate::Luma([65535_u16]));
-        super::thumbnail(&huge_u16, 1, 1);
+        assert_eq!(
+            super::thumbnail(&huge_u16, 1, 1)[(0, 0)],
+            crate::Luma([65535])
+        );
+    }
+
+    #[test]
+    fn thumbnail_average_large_blocks() {
+        let img_u8 = crate::GrayImage::from_fn(384, 256, |x, _| {
+            if x < 256 {
+                crate::Luma([255])
+            } else {
+                crate::Luma([0])
+            }
+        });
+        assert_eq!(super::thumbnail(&img_u8, 1, 1)[(0, 0)], crate::Luma([170]));
+
+        // Exercise the vertical split path as well with a u16 image.
+        let img_u16 = ImageBuffer::from_fn(256, 384, |_, y| {
+            if y < 256 {
+                crate::Luma([65535_u16])
+            } else {
+                crate::Luma([0_u16])
+            }
+        });
+        assert_eq!(
+            super::thumbnail(&img_u16, 1, 1)[(0, 0)],
+            crate::Luma([43690_u16])
+        );
     }
 
     #[test]

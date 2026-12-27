@@ -627,8 +627,9 @@ impl ThumbnailWideSum {
         P: Pixel<Subpixel = S>,
         S: Primitive + Enlargeable,
     {
-        // For integer types division truncates, so we need to add n/2 to round to
-        // the nearest integer. Floating point types do not need this.
+        // Integer division truncates toward zero, so round to the nearest integer
+        // by adding n/2 to nonnegative values and subtracting it from signed negative
+        // values. Ties round away from zero. Floating point types do not need this.
         let rounded_avg = match self {
             Self::Unsigned(sums) => {
                 let n: u128 = NumCast::from(count).unwrap();
@@ -637,8 +638,7 @@ impl ThumbnailWideSum {
             }
             Self::Signed(sums) => {
                 let n: i128 = NumCast::from(count).unwrap();
-                let round = n / 2;
-                sums.map(|v| wide_to_subpixel::<S, _>((v + round) / n))
+                sums.map(|v| wide_to_subpixel::<S, _>(rounded_div_signed(v, n)))
             }
             Self::Float(sums) => {
                 let n = <f64 as NumCast>::from(count).unwrap();
@@ -652,6 +652,18 @@ impl ThumbnailWideSum {
 
 fn wide_to_subpixel<S: Primitive + Enlargeable, W: NumCast>(value: W) -> S {
     S::clamp_from(<S::Larger as NumCast>::from(value).unwrap())
+}
+
+/// Divides signed `sum` by positive `count`, rounding to the nearest integer with
+/// ties rounded away from zero.
+fn rounded_div_signed(sum: i128, count: i128) -> i128 {
+    debug_assert!(count > 0);
+    let round = count / 2;
+    if sum < 0 {
+        (sum - round) / count
+    } else {
+        (sum + round) / count
+    }
 }
 
 /// Maps `index` in `0..=count` to the pixel boundary of the `index`-th part when
@@ -670,6 +682,10 @@ fn thumbnail_part_boundary(start: u32, len: u32, count: u32, index: u32) -> u32 
 ///
 /// For downscaling, this method uses a fast integer algorithm where each source pixel contributes
 /// to exactly one target pixel.  May give aliasing artifacts if new size is close to old size.
+///
+/// A source block with more than 65,536 pixels is approximated by averaging the averages
+/// of nearly equal sub-blocks. This avoids accumulator overflow, but the result can differ
+/// slightly from the exact average of all pixels in the block.
 ///
 /// In case the current width is smaller than the new width or similar for the height, another
 /// strategy is used instead.  For each pixel in the output, a rectangular region of the input is
@@ -775,13 +791,17 @@ where
     // This is especially a problem for u8 and u16. Their ::Larger is u32 for both.
     // This gives u8 a head room of 24 bits (which is enough to handle blocks with 2^24 pixels),
     // but u16 only has 16 bits (which is only enough for 2^16 pixels).
-    // To prevent overflow and guarantee correctness even in edge cases, huge blocks need to be
-    // detected, split into smaller blocks, and their averages combined in a wider accumulator.
+    // To prevent overflow even in edge cases, huge blocks are split into smaller blocks and
+    // their averages combined in a wider accumulator. The split makes the result approximate.
     if pixel_count > 256 * 256 {
         // edge case where huge blocks need to be split into smaller blocks
         // Split the block into nearly equal sub-blocks of at most 256x256 pixels. This
         // keeps the area of the sub-blocks approximately equal, so their averages can be
         // combined with equal weight without biasing the result toward edge sub-blocks.
+        // The areas can still differ slightly, and for integer samples each sub-block
+        // average is rounded, so the combined result is an approximation of the exact
+        // block average. For example, a 257x256 block is split into parts 128 and 129
+        // pixels wide, which are still weighted equally.
         const STEP_SIZE: u32 = 256;
         let width = right - left;
         let height = top - bottom;
@@ -813,17 +833,22 @@ where
         }
     }
 
-    let n = <S::Larger as NumCast>::from(pixel_count).unwrap();
-
-    // For integer types division truncates, so we need to add n/2 to round to
-    // the nearest integer. Floating point types do not need this.
-    let round = if is_integer::<S::Larger>() {
-        <S::Larger as NumCast>::from(n / NumCast::from(2).unwrap()).unwrap()
+    let rounded_avg = if !is_integer::<S::Larger>() {
+        let n = <S::Larger as NumCast>::from(pixel_count).unwrap();
+        sum.0.map(|v| S::clamp_from(v / n))
+    } else if S::min_value() < S::zero() {
+        // Signed integer average: round to the nearest integer, with ties away from zero.
+        let n: i128 = NumCast::from(pixel_count).unwrap();
+        sum.0.map(|v| {
+            let v: i128 = NumCast::from(v).unwrap();
+            S::clamp_from(<S::Larger as NumCast>::from(rounded_div_signed(v, n)).unwrap())
+        })
     } else {
-        S::Larger::zero()
+        // Unsigned integer average: division truncates, so add n/2 to round to nearest.
+        let n = <S::Larger as NumCast>::from(pixel_count).unwrap();
+        let round = <S::Larger as NumCast>::from(n / NumCast::from(2).unwrap()).unwrap();
+        sum.0.map(|v| S::clamp_from((v + round) / n))
     };
-
-    let rounded_avg = sum.0.map(|v| S::clamp_from((v + round) / n));
     let used_channels: usize = (<P as Pixel>::CHANNEL_COUNT).min(4u8).into();
     *<P as Pixel>::from_slice(&rounded_avg[..used_channels])
 }
@@ -2129,6 +2154,39 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_large_block_negative() {
+        for width in [256, 384, 512, 768] {
+            let image = ImageBuffer::from_pixel(width, 256, crate::Luma([-10_i16]));
+            assert_eq!(
+                super::thumbnail(&image, 1, 1)[(0, 0)],
+                crate::Luma([-10_i16]),
+                "constant -10, width {width}"
+            );
+        }
+
+        for width in [256, 384, 512, 768] {
+            let image = ImageBuffer::from_pixel(width, 256, crate::Luma([i16::MIN]));
+            assert_eq!(
+                super::thumbnail(&image, 1, 1)[(0, 0)],
+                crate::Luma([i16::MIN]),
+                "constant i16::MIN, width {width}"
+            );
+        }
+
+        let half = ImageBuffer::from_fn(2, 1, |x, _| {
+            if x == 0 {
+                crate::Luma([-10_i16])
+            } else {
+                crate::Luma([-11_i16])
+            }
+        });
+        assert_eq!(
+            super::thumbnail(&half, 1, 1)[(0, 0)],
+            crate::Luma([-11_i16])
+        );
+    }
+
+    #[test]
     fn thumbnail_large_block_second_output() {
         let image = crate::GrayImage::from_fn(768, 256, |x, _| {
             if (384..640).contains(&x) {
@@ -2146,8 +2204,9 @@ mod tests {
 
     #[test]
     fn thumbnail_large_block_many_parts_16bit() {
-        // More than 65,536 parts along one axis: summing the maximum u16 value once
-        // per part exceeds u32 even before adding the rounding bias.
+        // More than 65,536 parts along one axis: 65,537 parts at the maximum u16
+        // value sum to exactly u32::MAX, so using S::Larger would overflow when
+        // adding the rounding bias.
         let image = ImageBuffer::from_pixel(16_777_218, 1, crate::Luma([u16::MAX]));
         assert_eq!(
             super::thumbnail(&image, 1, 1)[(0, 0)],

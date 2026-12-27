@@ -157,7 +157,7 @@ impl<R: BufRead + Seek> PngDecoder<R> {
         let reader = self.ensure_reader_and_header()?;
         Ok(reader
             .info()
-            .source_gamma
+            .gamma()
             .map(|x| f64::from(x.into_scaled()) / 100_000.0))
     }
 
@@ -1153,9 +1153,21 @@ mod tests {
 
     #[test]
     fn gamma() {
+        // has neither gAMA nor sRGB chunks
         let file = BufReader::new(std::fs::File::open("tests/images/png/apng/ball.png").unwrap());
         let gamma = PngDecoder::new(file).gamma_value().unwrap();
         assert_eq!(gamma, None);
+
+        // has an sRGB chunks
+        let file = BufReader::new(std::fs::File::open("tests/images/png/iptc.png").unwrap());
+        let gamma = PngDecoder::new(file).gamma_value().unwrap();
+        assert_eq!(gamma, Some(0.45455));
+
+        // has a gAMA chunks
+        let file =
+            BufReader::new(std::fs::File::open("tests/images/png/16bpc/basn2c16.png").unwrap());
+        let gamma = PngDecoder::new(file).gamma_value().unwrap();
+        assert_eq!(gamma, Some(1.0));
     }
 
     #[test]

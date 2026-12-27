@@ -420,20 +420,15 @@ impl KernelTransformer<f32, f32> for u16 {
 }
 
 /// Removes meaningless values from kernel preserving symmetry
-fn prepare_symmetric_kernel<I: Copy + PartialEq + 'static>(kernel: &[I]) -> Vec<I>
+fn prepare_symmetric_kernel<I: Copy + PartialEq + 'static>(mut kernel: &[I]) -> &[I]
 where
     i32: AsPrimitive<I>,
 {
     let zeros: I = 0i32.as_();
-    let mut new_kernel = kernel.to_vec();
-    while new_kernel.len() > 2
-        && (new_kernel.last().unwrap().eq(&zeros) && new_kernel.first().unwrap().eq(&zeros))
-    {
-        new_kernel.remove(0);
-        new_kernel.remove(new_kernel.len() - 1);
+    while kernel.len() > 2 && kernel[0] == zeros && kernel[kernel.len() - 1] == zeros {
+        kernel = &kernel[1..kernel.len() - 1];
     }
-
-    new_kernel
+    kernel
 }
 
 const RING_QUEUE_CIRCULAR_CUTOFF: usize = 55;
@@ -653,17 +648,17 @@ where
         "Column kernel length must be odd"
     );
 
-    let mut scanned_row_kernel = row_kernel
+    let scanned_row_kernel = row_kernel
         .iter()
         .map(|&x| T::transform(x))
         .collect::<Vec<I>>();
-    let mut scanned_column_kernel = column_kernel
+    let scanned_column_kernel = column_kernel
         .iter()
         .map(|&x| T::transform(x))
         .collect::<Vec<I>>();
 
-    scanned_row_kernel = prepare_symmetric_kernel(&scanned_row_kernel);
-    scanned_column_kernel = prepare_symmetric_kernel(&scanned_column_kernel);
+    let scanned_row_kernel = prepare_symmetric_kernel(&scanned_row_kernel);
+    let scanned_column_kernel = prepare_symmetric_kernel(&scanned_column_kernel);
 
     if scanned_row_kernel.is_empty() && scanned_column_kernel.is_empty() {
         destination.copy_from_slice(image);
@@ -675,8 +670,8 @@ where
             image,
             destination,
             image_size,
-            &scanned_row_kernel,
-            &scanned_column_kernel,
+            scanned_row_kernel,
+            scanned_column_kernel,
         );
     }
 
@@ -709,7 +704,7 @@ where
             },
         )?;
 
-        filter_symmetric_row::<T, I, N>(&row_buffer, dst, &scanned_row_kernel);
+        filter_symmetric_row::<T, I, N>(&row_buffer, dst, scanned_row_kernel);
     }
 
     let column_kernel_shape = KernelShape {
@@ -754,7 +749,7 @@ where
             }
         }
 
-        filter_symmetric_column::<T, I>(&rows, dst, image_size, &scanned_column_kernel, N);
+        filter_symmetric_column::<T, I>(&rows, dst, image_size, scanned_column_kernel, N);
     }
 
     Ok(())

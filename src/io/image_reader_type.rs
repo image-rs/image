@@ -198,7 +198,10 @@ impl<'a, R: 'a + BufRead + Seek> ImageReaderOptions<R> {
         // Default is unreachable if all features are supported.
         Ok(match format {
             #[cfg(feature = "avif-native")]
-            ImageFormat::Avif => Box::new(avif::AvifDecoder::new(reader)?),
+            ImageFormat::Avif => Box::new(avif::AvifDecoder::with_spec_compliance(
+                reader,
+                spec_compliance,
+            )?),
             #[cfg(feature = "png")]
             ImageFormat::Png => Box::new(png::PngDecoder::new(reader)),
             #[cfg(feature = "gif")]
@@ -818,6 +821,9 @@ impl<'stream> ImageReader<'stream> {
     /// [`ImageDecoder::read_image`] with kind set to [`None`](crate::io::SequenceControl::None),
     /// which is also treated as end of stream. This may be used by decoders which can not
     /// determine the number of images in advance.
+    ///
+    /// Every decoded frame counts towards the memory limit of the reader, even if an earlier frame
+    /// was already dropped. Use [`Self::set_limits`] to raise the limit for long animations.
     pub fn into_frames(mut self) -> Frames<'stream> {
         fn is_end_reached(err: &ImageError) -> bool {
             if let ImageError::Parameter(ref param_err) = err {

@@ -5,7 +5,9 @@ use crate::error::{
 };
 use crate::io::{DecodedImageAttributes, DecoderPreparedImage};
 use crate::metadata::Orientation;
-use crate::{ColorType, ImageDecoder, ImageError, ImageFormat, ImageResult, Limits};
+use crate::{
+    ColorType, ImageDecoder, ImageError, ImageFormat, ImageResult, Limits, SpecCompliance,
+};
 ///
 /// The [AVIF] specification defines an image derivative of the AV1 bitstream, an open video codec.
 ///
@@ -91,8 +93,17 @@ impl Error for AvifDecoderError {}
 
 impl<R: Read> AvifDecoder<R> {
     /// Create a new decoder that reads its input from `r`.
-    pub fn new(mut r: R) -> ImageResult<Self> {
-        let ctx = read_avif(&mut r, ParseStrictness::Permissive).map_err(error_map)?;
+    pub fn new(r: R) -> ImageResult<Self> {
+        Self::with_spec_compliance(r, SpecCompliance::Lenient)
+    }
+
+    pub(crate) fn with_spec_compliance(mut r: R, spec: SpecCompliance) -> ImageResult<Self> {
+        let strictness = match spec {
+            SpecCompliance::Lenient => ParseStrictness::Permissive,
+            // Enforce mandatory requirements without treating recommendations as errors.
+            SpecCompliance::Strict => ParseStrictness::Normal,
+        };
+        let ctx = read_avif(&mut r, strictness).map_err(error_map)?;
         let coded = ctx.primary_item_coded_data().unwrap_or_default();
 
         let mut primary_decoder = dav1d::Decoder::new().map_err(error_map)?;
@@ -190,7 +201,7 @@ fn reshape_plane(
         return Ok(vec![]);
     }
 
-    // Except for an empty image a true stride is required..
+    // Except for an empty image a true stride is required.
     if stride == 0 {
         return Err(error_map(AvifDecoderError::InvalidStride(stride)));
     }
@@ -420,9 +431,7 @@ fn get_matrix(
 
 impl<R: Read> ImageDecoder for AvifDecoder<R> {
     fn set_limits(&mut self, limits: Limits) -> ImageResult<()> {
-        limits.check_support(&crate::LimitSupport::default())?;
-        let layout = self.prepare_image()?;
-        limits.check_layout_dimensions(&layout)?;
+        limits.check_dimensions(self.picture.width(), self.picture.height())?;
         self.limits = limits;
         Ok(())
     }
@@ -814,5 +823,28 @@ fn read_until_ready(decoder: &mut dav1d::Decoder) -> ImageResult<dav1d::Picture>
             },
             r => return r.map_err(error_map),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ImageReaderOptions;
+    use std::io::Cursor;
+
+    #[test]
+    fn strict_spec_compliance_rejects_unsupported_essential_property() {
+        // An essential clean aperture crops the 16×16 image to its central 8×8 pixels.
+        let data = std::fs::read("tests/assets/avif/clean-aperture.avif").unwrap();
+
+        let reader = ImageReaderOptions::with_format(Cursor::new(&data), ImageFormat::Avif);
+        assert!(reader.into_decoder().is_ok());
+
+        let mut reader = ImageReaderOptions::with_format(Cursor::new(&data), ImageFormat::Avif);
+        reader.set_spec_compliance(SpecCompliance::Strict);
+        assert!(
+            matches!(reader.into_decoder(), Err(ImageError::Decoding(_))),
+            "strict decoding should reject the unsupported essential clean aperture"
+        );
     }
 }

@@ -477,6 +477,13 @@ trait HeaderReader: Read {
             if self.read(&mut byte)? == 0 || byte[0] == b'\n' {
                 break;
             }
+            if buffer.len() >= 4096 {
+                // Not in the spec. This limit just prevents invalid files from allocating excessive memory
+                return Err(ImageError::Decoding(DecodingError::new(
+                    ImageFormat::Pnm.into(),
+                    "PAM header line exceeds maximum permitted length",
+                )));
+            }
             buffer.push(byte[0]);
         }
 
@@ -575,6 +582,15 @@ trait HeaderReader: Read {
                 "DEPTH" => parse_single_value_line(&mut depth, rest, PnmHeaderLine::Depth)?,
                 "MAXVAL" => parse_single_value_line(&mut maxval, rest, PnmHeaderLine::Maxval)?,
                 "TUPLTYPE" => {
+                    if tupltype.as_ref().is_some_and(|v| v.len() > 4096) {
+                        // Not in the spec. This limit just prevents invalid files from allocating excessive memory
+                        // Plus, we don't support any tuple types that long anyway
+                        return Err(ImageError::Decoding(DecodingError::new(
+                            ImageFormat::Pnm.into(),
+                            "PAM TUPLTYPE header line exceeds maximum permitted length",
+                        )));
+                    }
+
                     let identifier = rest.trim();
                     if tupltype.is_some() {
                         let appended = tupltype.take().map(|mut v| {

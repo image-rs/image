@@ -694,26 +694,38 @@ where
     // detected and split into smaller blocks.
     let sample_count = if pixel_count > 256 * 256 {
         // edge case where huge blocks need to be split into smaller blocks
-        // Blocks are currently split into 256x256 sub-blocks (or smaller).
+        // Blocks are currently split into (almost) equally sized sub-blocks that are at most 256x256.
+        // Averaging the sub-block averages is only correct if they cover the same area, so the block
+        // is divided as evenly as possible instead of greedily taking 256 pixels at a time.
         // Note that this does not make overflow impossible. It simply adds 16 bits of headroom.
         // So u8 now supports blocks with up to 2^40 pixels and u16 supports blocks with up to 2^32 pixels.
         // This should be enough to prevent overflow in practice.
         const STEP_SIZE: u32 = 256;
 
-        for y in (bottom..top).step_by(STEP_SIZE as usize) {
-            for x in (left..right).step_by(STEP_SIZE as usize) {
-                let k = thumbnail_sample_block(
-                    image,
-                    x,
-                    x.saturating_add(STEP_SIZE).min(right),
-                    y,
-                    y.saturating_add(STEP_SIZE).min(top),
-                );
+        let block_width = right - left;
+        let block_height = top - bottom;
+        let count_x = block_width.div_ceil(STEP_SIZE);
+        let count_y = block_height.div_ceil(STEP_SIZE);
+        // The first `rem` sub-blocks are one pixel larger than the rest.
+        let base_width = block_width / count_x;
+        let rem_width = block_width % count_x;
+        let base_height = block_height / count_y;
+        let rem_height = block_height % count_y;
+
+        let mut y = bottom;
+        for iy in 0..count_y {
+            let sub_height = base_height + if iy < rem_height { 1 } else { 0 };
+            let mut x = left;
+            for ix in 0..count_x {
+                let sub_width = base_width + if ix < rem_width { 1 } else { 0 };
+                let k = thumbnail_sample_block(image, x, x + sub_width, y, y + sub_height);
                 sum.add_pixel(k);
+                x += sub_width;
             }
+            y += sub_height;
         }
 
-        ((right - left) as u64 / STEP_SIZE as u64) * ((top - bottom) as u64 / STEP_SIZE as u64)
+        count_x as u64 * count_y as u64
     } else {
         // standard case where all pixels are summed directly
         for y in bottom..top {
@@ -1942,6 +1954,33 @@ mod tests {
         // 1024^2 * 65535 obviously overflows 2^32
         let huge_u16 = ImageBuffer::from_pixel(1024, 1024, crate::Luma([65535_u16]));
         super::thumbnail(&huge_u16, 1, 1);
+    }
+
+    #[test]
+    fn thumbnail_large_block_weights_partial_blocks_by_area() {
+        // Scaling down to 1x1 makes the whole image one block, which gets split into
+        // sub-blocks. The left two thirds are white and the right third is black, so the
+        // average is 170 (43690 for u16). Sub-blocks of unequal size gave the wrong value here.
+        let image = crate::GrayImage::from_fn(384, 256, |x, _| {
+            if x < 256 {
+                crate::Luma([255])
+            } else {
+                crate::Luma([0])
+            }
+        });
+        assert_eq!(super::thumbnail(&image, 1, 1).get_pixel(0, 0).0, [170_u8]);
+
+        let image_u16 = ImageBuffer::from_fn(384, 256, |x, _| {
+            if x < 256 {
+                crate::Luma([65535_u16])
+            } else {
+                crate::Luma([0_u16])
+            }
+        });
+        assert_eq!(
+            super::thumbnail(&image_u16, 1, 1).get_pixel(0, 0).0,
+            [43690_u16]
+        );
     }
 
     #[test]

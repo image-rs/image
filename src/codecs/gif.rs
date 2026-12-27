@@ -660,8 +660,12 @@ impl ImageError {
 
 #[cfg(test)]
 mod test {
+    use crate::ImageReader;
+
     use super::*;
-    use std::io;
+    use std::fs::File;
+    use std::io::{self, BufReader};
+    use std::path::Path;
 
     #[test]
     fn frames_exceeding_logical_screen_size() {
@@ -680,5 +684,28 @@ mod test {
 
         let mut buf = vec![0u8; layout.total_bytes() as usize];
         assert!(decoder.read_image(&mut buf).is_ok());
+    }
+
+    #[test]
+    fn different_loop_counts() {
+        let one = LoopCount::Finite(NonZeroU32::MIN);
+        let files = vec![
+            ("any-disposal.gif", LoopCount::Infinite),
+            ("border_touching_layers.gif", LoopCount::Infinite),
+            ("interlaced.gif", one),
+            ("issue_1455_undersized.gif", LoopCount::Infinite),
+            ("large-gif-anim-combine.gif", LoopCount::Infinite),
+            ("large-gif-anim-full-frame-replace.gif", LoopCount::Infinite),
+            ("mixed-disposal.gif", LoopCount::Infinite),
+            ("oob.gif", one),
+        ];
+        for (f, expected) in files {
+            let path = Path::new("tests/images/gif/anim").join(f);
+            let reader = BufReader::new(File::open(&path).unwrap());
+            let decoder = GifDecoder::new(reader).unwrap();
+            let mut reader = ImageReader::from_decoder(Box::new(decoder));
+            let loop_count = reader.animation_attributes().unwrap().loop_count;
+            assert_eq!(expected, loop_count, "wrong loop count for {path:?}");
+        }
     }
 }

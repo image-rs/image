@@ -175,11 +175,15 @@ enum ExifEndian {
 }
 
 /// The number of times animated image should loop over.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopCount {
     /// Loop the image Infinitely
     Infinite,
     /// Loop the image within Finite times.
+    ///
+    /// Examples:
+    /// - `LoopCount::Finite(1)` means that it plays once from start to end (= doesn't repeat).
+    /// - `LoopCount::Finite(2)` means that it plays twice (= repeats once).
     Finite(NonZeroU32),
 }
 

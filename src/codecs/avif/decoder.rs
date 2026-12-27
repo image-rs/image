@@ -431,6 +431,7 @@ fn get_matrix(
 
 impl<R: Read> ImageDecoder for AvifDecoder<R> {
     fn set_limits(&mut self, limits: Limits) -> ImageResult<()> {
+        limits.check_dimensions(self.picture.width(), self.picture.height())?;
         self.limits = limits;
         Ok(())
     }

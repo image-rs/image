@@ -463,12 +463,7 @@ fn decode_old_rle<R: Read>(r: &mut R, fb: Rgbe8Pixel, buf: &mut [Rgbe8Pixel]) ->
                     // rl_shift takes care of consecutive RL markers
                     let rl = rl << rl_shift;
                     rl_shift += 8;
-                    let end_offset = match x_off.checked_add(rl) {
-                        Some(end) => end,
-                        None => {
-                            return Err(DecoderError::WrongScanlineLength(usize::MAX, width).into());
-                        }
-                    };
+                    let end_offset = x_off.saturating_add(rl);
                     if end_offset <= width {
                         // do run
                         for b in &mut buf[x_off..end_offset] {

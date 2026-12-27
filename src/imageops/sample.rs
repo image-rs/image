@@ -580,6 +580,92 @@ impl<S: Primitive + Enlargeable> ThumbnailSum<S> {
     }
 }
 
+/// Accumulator for combining the average pixels of the sub-blocks of a large block.
+///
+/// `S::Larger` is only wide enough for the pixels of a block with at most 256x256
+/// pixels. A large block can be split into far more sub-blocks than that, so their
+/// averages are accumulated in wider types to avoid overflow.
+enum ThumbnailWideSum {
+    Unsigned([u128; MAX_CHANNEL]),
+    Signed([i128; MAX_CHANNEL]),
+    Float([f64; MAX_CHANNEL]),
+}
+
+impl ThumbnailWideSum {
+    fn zeroed<S: Primitive>() -> Self {
+        if !is_integer::<S>() {
+            Self::Float([0.0; MAX_CHANNEL])
+        } else if S::min_value() < S::zero() {
+            Self::Signed([0; MAX_CHANNEL])
+        } else {
+            Self::Unsigned([0; MAX_CHANNEL])
+        }
+    }
+
+    fn add_pixel<S: Primitive, P: Pixel<Subpixel = S>>(&mut self, pixel: P) {
+        match self {
+            Self::Unsigned(sums) => {
+                for (s, &c) in sums.iter_mut().zip(pixel.channels()) {
+                    *s += <u128 as NumCast>::from(c).unwrap();
+                }
+            }
+            Self::Signed(sums) => {
+                for (s, &c) in sums.iter_mut().zip(pixel.channels()) {
+                    *s += <i128 as NumCast>::from(c).unwrap();
+                }
+            }
+            Self::Float(sums) => {
+                for (s, &c) in sums.iter_mut().zip(pixel.channels()) {
+                    *s += <f64 as NumCast>::from(c).unwrap();
+                }
+            }
+        }
+    }
+
+    fn average<P, S>(self, count: u64) -> P
+    where
+        P: Pixel<Subpixel = S>,
+        S: Primitive + Enlargeable,
+    {
+        // For integer types division truncates, so we need to add n/2 to round to
+        // the nearest integer. Floating point types do not need this.
+        let rounded_avg = match self {
+            Self::Unsigned(sums) => {
+                let n: u128 = NumCast::from(count).unwrap();
+                let round = n / 2;
+                sums.map(|v| wide_to_subpixel::<S, _>((v + round) / n))
+            }
+            Self::Signed(sums) => {
+                let n: i128 = NumCast::from(count).unwrap();
+                let round = n / 2;
+                sums.map(|v| wide_to_subpixel::<S, _>((v + round) / n))
+            }
+            Self::Float(sums) => {
+                let n = <f64 as NumCast>::from(count).unwrap();
+                sums.map(|v| wide_to_subpixel::<S, _>(v / n))
+            }
+        };
+        let used_channels: usize = (<P as Pixel>::CHANNEL_COUNT).min(4u8).into();
+        *<P as Pixel>::from_slice(&rounded_avg[..used_channels])
+    }
+}
+
+fn wide_to_subpixel<S: Primitive + Enlargeable, W: NumCast>(value: W) -> S {
+    S::clamp_from(<S::Larger as NumCast>::from(value).unwrap())
+}
+
+/// Maps `index` in `0..=count` to the pixel boundary of the `index`-th part when
+/// splitting the span `start..start + len` into `count` nearly equal parts.
+///
+/// Boundaries are computed from the span's original start, so adjacent parts share
+/// their boundary exactly and differ in length by at most one pixel.
+fn thumbnail_part_boundary(start: u32, len: u32, count: u32, index: u32) -> u32 {
+    debug_assert!(count > 0);
+    debug_assert!(index <= count);
+    let offset = ((len as u64 * index as u64) / count as u64) as u32;
+    start + offset
+}
+
 /// Resize the supplied image to the specific dimensions.
 ///
 /// For downscaling, this method uses a fast integer algorithm where each source pixel contributes
@@ -683,7 +769,6 @@ where
     P: Pixel<Subpixel = S>,
     S: Primitive + Enlargeable,
 {
-    let mut sum = ThumbnailSum::zeroed();
     let pixel_count: u64 = (right - left) as u64 * (top - bottom) as u64;
 
     // Crushing down huge images to very small thumbnails can result in overflow of `sum`.
@@ -691,42 +776,44 @@ where
     // This gives u8 a head room of 24 bits (which is enough to handle blocks with 2^24 pixels),
     // but u16 only has 16 bits (which is only enough for 2^16 pixels).
     // To prevent overflow and guarantee correctness even in edge cases, huge blocks need to be
-    // detected and split into smaller blocks.
-    let sample_count = if pixel_count > 256 * 256 {
+    // detected, split into smaller blocks, and their averages combined in a wider accumulator.
+    if pixel_count > 256 * 256 {
         // edge case where huge blocks need to be split into smaller blocks
-        // Blocks are currently split into 256x256 sub-blocks (or smaller).
-        // Note that this does not make overflow impossible. It simply adds 16 bits of headroom.
-        // So u8 now supports blocks with up to 2^40 pixels and u16 supports blocks with up to 2^32 pixels.
-        // This should be enough to prevent overflow in practice.
+        // Split the block into nearly equal sub-blocks of at most 256x256 pixels. This
+        // keeps the area of the sub-blocks approximately equal, so their averages can be
+        // combined with equal weight without biasing the result toward edge sub-blocks.
         const STEP_SIZE: u32 = 256;
+        let width = right - left;
+        let height = top - bottom;
+        let count_x = width.div_ceil(STEP_SIZE);
+        let count_y = height.div_ceil(STEP_SIZE);
+        let mut sum = ThumbnailWideSum::zeroed::<S>();
 
-        for y in (bottom..top).step_by(STEP_SIZE as usize) {
-            for x in (left..right).step_by(STEP_SIZE as usize) {
-                let k = thumbnail_sample_block(
-                    image,
-                    x,
-                    x.saturating_add(STEP_SIZE).min(right),
-                    y,
-                    y.saturating_add(STEP_SIZE).min(top),
-                );
+        for iy in 0..count_y {
+            let y0 = thumbnail_part_boundary(bottom, height, count_y, iy);
+            let y1 = thumbnail_part_boundary(bottom, height, count_y, iy + 1);
+            for ix in 0..count_x {
+                let x0 = thumbnail_part_boundary(left, width, count_x, ix);
+                let x1 = thumbnail_part_boundary(left, width, count_x, ix + 1);
+                let k = thumbnail_sample_block(image, x0, x1, y0, y1);
                 sum.add_pixel(k);
             }
         }
 
-        ((right - left) as u64 / STEP_SIZE as u64) * ((top - bottom) as u64 / STEP_SIZE as u64)
-    } else {
-        // standard case where all pixels are summed directly
-        for y in bottom..top {
-            for x in left..right {
-                let k = image.get_pixel(x, y);
-                sum.add_pixel(k);
-            }
+        let part_count = count_x as u64 * count_y as u64;
+        return sum.average(part_count);
+    }
+
+    // standard case where all pixels are summed directly
+    let mut sum = ThumbnailSum::zeroed();
+    for y in bottom..top {
+        for x in left..right {
+            let k = image.get_pixel(x, y);
+            sum.add_pixel(k);
         }
+    }
 
-        pixel_count
-    };
-
-    let n = <S::Larger as NumCast>::from(sample_count).unwrap();
+    let n = <S::Larger as NumCast>::from(pixel_count).unwrap();
 
     // For integer types division truncates, so we need to add n/2 to round to
     // the nearest integer. Floating point types do not need this.
@@ -1937,11 +2024,135 @@ mod tests {
     fn thumbnail_huge_block() {
         // 4096 * 4113 * 255 barely overflows 2^32, so it would trigger a bug if large blocks were not handled
         let huge_u8 = ImageBuffer::from_pixel(4096, 4113, crate::Luma([255_u8]));
-        super::thumbnail(&huge_u8, 1, 1);
+        assert_eq!(
+            super::thumbnail(&huge_u8, 1, 1)[(0, 0)],
+            crate::Luma([255_u8])
+        );
 
         // 1024^2 * 65535 obviously overflows 2^32
         let huge_u16 = ImageBuffer::from_pixel(1024, 1024, crate::Luma([65535_u16]));
-        super::thumbnail(&huge_u16, 1, 1);
+        assert_eq!(
+            super::thumbnail(&huge_u16, 1, 1)[(0, 0)],
+            crate::Luma([65535_u16])
+        );
+    }
+
+    #[test]
+    fn thumbnail_large_block_average() {
+        let image = crate::GrayImage::from_fn(384, 256, |x, _| {
+            if x < 256 {
+                crate::Luma([255])
+            } else {
+                crate::Luma([0])
+            }
+        });
+        assert_eq!(super::thumbnail(&image, 1, 1)[(0, 0)], crate::Luma([170]));
+
+        let image16 = ImageBuffer::from_fn(384, 256, |x, _| {
+            if x < 256 {
+                crate::Luma([u16::MAX])
+            } else {
+                crate::Luma([0])
+            }
+        });
+        assert_eq!(
+            super::thumbnail(&image16, 1, 1)[(0, 0)],
+            crate::Luma([43690])
+        );
+
+        let image32f = ImageBuffer::from_fn(384, 256, |x, _| {
+            if x < 256 {
+                crate::Luma([1.0_f32])
+            } else {
+                crate::Luma([0.0_f32])
+            }
+        });
+        let average = super::thumbnail(&image32f, 1, 1)[(0, 0)].0[0];
+        assert!(
+            (average - 2.0 / 3.0).abs() < 1e-6,
+            "unexpected float average: {average}"
+        );
+    }
+
+    #[test]
+    fn thumbnail_large_block_narrow() {
+        let image = crate::GrayImage::from_pixel(513, 128, crate::Luma([73]));
+        assert_eq!(super::thumbnail(&image, 1, 1)[(0, 0)], crate::Luma([73]));
+
+        let transposed = crate::GrayImage::from_pixel(128, 513, crate::Luma([73]));
+        assert_eq!(
+            super::thumbnail(&transposed, 1, 1)[(0, 0)],
+            crate::Luma([73])
+        );
+    }
+
+    #[test]
+    fn thumbnail_large_block_boundary() {
+        for (width, height) in [(256, 256), (257, 256), (256, 257)] {
+            let image = ImageBuffer::from_pixel(width, height, crate::Luma([100_u8]));
+            assert_eq!(
+                super::thumbnail(&image, 1, 1)[(0, 0)],
+                crate::Luma([100_u8])
+            );
+
+            let image16 = ImageBuffer::from_pixel(width, height, crate::Luma([30000_u16]));
+            assert_eq!(
+                super::thumbnail(&image16, 1, 1)[(0, 0)],
+                crate::Luma([30000_u16])
+            );
+        }
+    }
+
+    #[test]
+    fn thumbnail_large_block_part_boundaries() {
+        for len in [
+            1_u32, 2, 255, 256, 257, 258, 384, 513, 1000, 65_537, 100_003,
+        ] {
+            let count = len.div_ceil(256);
+            for start in [10, u32::MAX - len] {
+                let mut previous = start;
+                let mut previous_len = None;
+                assert_eq!(super::thumbnail_part_boundary(start, len, count, 0), start);
+                for index in 1..=count {
+                    let boundary = super::thumbnail_part_boundary(start, len, count, index);
+                    let part_len = boundary - previous;
+                    assert!((1..=256).contains(&part_len));
+                    if let Some(previous_len) = previous_len {
+                        assert!(part_len.abs_diff(previous_len) <= 1);
+                    }
+                    previous_len = Some(part_len);
+                    previous = boundary;
+                }
+                assert_eq!(previous, start + len);
+            }
+        }
+    }
+
+    #[test]
+    fn thumbnail_large_block_second_output() {
+        let image = crate::GrayImage::from_fn(768, 256, |x, _| {
+            if (384..640).contains(&x) {
+                crate::Luma([255])
+            } else {
+                crate::Luma([0])
+            }
+        });
+
+        let small = super::thumbnail(&image, 2, 1);
+        assert_eq!(small.dimensions(), (2, 1));
+        assert_eq!(small[(0, 0)], crate::Luma([0]));
+        assert_eq!(small[(1, 0)], crate::Luma([170]));
+    }
+
+    #[test]
+    fn thumbnail_large_block_many_parts_16bit() {
+        // More than 65,536 parts along one axis: summing the maximum u16 value once
+        // per part exceeds u32 even before adding the rounding bias.
+        let image = ImageBuffer::from_pixel(16_777_218, 1, crate::Luma([u16::MAX]));
+        assert_eq!(
+            super::thumbnail(&image, 1, 1)[(0, 0)],
+            crate::Luma([u16::MAX])
+        );
     }
 
     #[test]

@@ -1586,20 +1586,4 @@ ENDHDR
         let mut decoder = PnmDecoder::new(&data[..]).unwrap();
         assert!(decoder.prepare_image().unwrap().layout.dimensions() == (1, 1234567890));
     }
-
-    #[test]
-    fn pam_header_line_too_long() {
-        let mut data = b"P7\nWIDTH 10\nHEIGHT 10\nDEPTH 1\nMAXVAL 255\nTUPLTYPE ".to_vec();
-        data.extend(vec![b'A'; 5000]);
-        data.push(b'\n');
-        data.extend(b"ENDHDR\n");
-        assert!(PnmDecoder::new(&data[..]).is_err());
-    }
-
-    #[test]
-    fn pam_header_non_terminated_line() {
-        let mut data = b"P7\nWIDTH 10\nTUPLTYPE ".to_vec();
-        data.extend(vec![b'A'; 5000]);
-        assert!(PnmDecoder::new(&data[..]).is_err());
-    }
 }

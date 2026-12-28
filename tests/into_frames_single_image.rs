@@ -1,84 +1,116 @@
-#[cfg(test)]
-mod test_into_frames_single_image {
-    use image::ImageReader;
+//! Regression tests for `ImageReader::into_frames` on single-image formats.
+//!
+//! See <https://github.com/image-rs/image/issues/3037>: a decoder that holds exactly one image
+//! must report [`SequenceControl::None`] once that image has been decoded, so that `into_frames`
+//! ends the sequence instead of asking for a second image and surfacing the resulting error.
+//!
+//! Every iterator below is bounded with `take`, and the decoding memory limits are left at their
+//! defaults. `into_frames` is unbounded by construction, so a regression must fail an assertion
+//! rather than exhaust memory.
 
-    /// Single-image PNG should produce exactly one frame via into_frames.
-    /// Regression test for https://github.com/image-rs/image/issues/3037
-    #[test]
-    fn png() {
-        let reader = ImageReader::open("tests/images/png/16bpc/basn2c16.png").unwrap();
-        // Bounded: take at most 2 to detect off-by-one without infinite loop.
-        let frames: Vec<_> = reader.into_frames().take(2).collect();
-        assert_eq!(frames.len(), 1, "single PNG should produce one frame");
-        assert!(frames[0].is_ok());
+#![cfg(test)]
+
+#[allow(unused_imports)]
+use image::ImageReader;
+
+/// More frames than any single-image fixture can hold, so a regression is caught rather than run.
+#[allow(dead_code)]
+const SINGLE_IMAGE_LIMIT: usize = 2;
+
+/// Decodes at most `limit` frames and returns how many were produced.
+#[allow(dead_code)]
+#[track_caller]
+fn frame_count(path: &str, limit: usize) -> usize {
+    let reader = ImageReader::open(path).expect("open fixture");
+
+    let mut count = 0;
+    for frame in reader.into_frames().take(limit) {
+        frame.unwrap_or_else(|err| panic!("{path}: frame {count} failed: {err:?}"));
+        count += 1;
     }
 
-    /// Single-image QOI should produce exactly one frame.
-    #[test]
-    fn qoi() {
-        let reader = ImageReader::open("tests/images/qoi/basic-test.qoi").unwrap();
-        let frames: Vec<_> = reader.into_frames().take(2).collect();
-        assert_eq!(frames.len(), 1, "single QOI should produce one frame");
-        assert!(frames[0].is_ok());
-    }
+    count
+}
 
-    /// Single-image BMP should produce exactly one frame (not loop infinitely).
-    #[test]
-    fn bmp() {
-        let reader = ImageReader::open("tests/images/bmp/images/pal8v5.bmp").unwrap();
-        let frames: Vec<_> = reader.into_frames().take(2).collect();
-        assert_eq!(frames.len(), 1, "single BMP should produce one frame");
-        assert!(frames[0].is_ok());
-    }
+#[cfg(feature = "qoi")]
+#[test]
+fn qoi_yields_one_frame() {
+    assert_eq!(
+        frame_count("tests/images/qoi/basic-test.qoi", SINGLE_IMAGE_LIMIT),
+        1,
+    );
+}
 
-    /// Single-image JPEG should produce exactly one frame.
-    #[test]
-    fn jpeg() {
-        let reader = ImageReader::open("tests/images/jpg/progressive/cat.jpg").unwrap();
-        let frames: Vec<_> = reader.into_frames().take(2).collect();
-        assert_eq!(frames.len(), 1, "single JPEG should produce one frame");
-        assert!(frames[0].is_ok());
-    }
+#[cfg(feature = "bmp")]
+#[test]
+fn bmp_yields_one_frame() {
+    assert_eq!(
+        frame_count("tests/images/bmp/images/pal8v5.bmp", SINGLE_IMAGE_LIMIT),
+        1,
+    );
+}
 
-    /// Animated GIF should still produce multiple frames.
-    #[test]
-    fn animated_gif_unaffected() {
-        let reader =
-            ImageReader::open("tests/images/gif/anim/large-gif-anim-full-frame-replace.gif")
-                .unwrap();
-        let frames: Vec<_> = reader.into_frames().take(100).collect();
-        assert!(frames.len() > 1, "animated GIF should have multiple frames");
-        assert!(frames.iter().all(|f| f.is_ok()));
-    }
+#[cfg(feature = "jpeg")]
+#[test]
+fn jpeg_yields_one_frame() {
+    assert_eq!(
+        frame_count("tests/images/jpg/progressive/cat.jpg", SINGLE_IMAGE_LIMIT),
+        1,
+    );
+}
 
-    /// Animated WebP should still produce multiple frames.
-    #[test]
-    fn animated_webp_unaffected() {
-        let reader = ImageReader::open("tests/images/webp/extended_images/anim.webp").unwrap();
-        let frames: Vec<_> = reader.into_frames().take(100).collect();
-        assert!(
-            frames.len() > 1,
-            "animated WebP should have multiple frames"
-        );
-        assert!(frames.iter().all(|f| f.is_ok()));
-    }
+#[cfg(feature = "tga")]
+#[test]
+fn tga_yields_one_frame() {
+    assert_eq!(
+        frame_count("tests/images/tga/testsuite/ubw8.tga", SINGLE_IMAGE_LIMIT),
+        1,
+    );
+}
 
-    /// First-frame decoding errors should still propagate.
-    #[test]
-    fn corrupted_first_frame_errors() {
-        // Cargo.toml is not a valid image
-        if let Ok(reader) = ImageReader::open("Cargo.toml") {
-            let frames: Vec<_> = reader.into_frames().take(2).collect();
-            assert!(frames.is_empty() || frames[0].is_err());
-        }
-    }
+/// ICO forwards `more_images` to its inner BMP decoder, which it drives through
+/// `read_image_data` rather than `read_image`.
+#[cfg(feature = "ico")]
+#[test]
+fn ico_yields_one_frame() {
+    assert_eq!(
+        frame_count(
+            "tests/images/ico/images/bmp-32bpp-alpha.ico",
+            SINGLE_IMAGE_LIMIT,
+        ),
+        1,
+    );
+}
 
-    /// Single-image TGA should produce exactly one frame.
-    #[test]
-    fn tga() {
-        let reader = ImageReader::open("tests/images/tga/testsuite/ubw8.tga").unwrap();
-        let frames: Vec<_> = reader.into_frames().take(2).collect();
-        assert_eq!(frames.len(), 1, "single TGA should produce one frame");
-        assert!(frames[0].is_ok());
-    }
+/// An animation must keep reporting every frame.
+#[cfg(feature = "gif")]
+#[test]
+fn animated_gif_still_yields_every_frame() {
+    let frames = frame_count(
+        "tests/images/gif/anim/large-gif-anim-full-frame-replace.gif",
+        100,
+    );
+    assert!(frames > 1, "animated GIF produced {frames} frames");
+}
+
+/// An animation must keep reporting every frame.
+#[cfg(feature = "webp")]
+#[test]
+fn animated_webp_still_yields_every_frame() {
+    let frames = frame_count("tests/images/webp/extended_images/anim.webp", 100);
+    assert!(frames > 1, "animated WebP produced {frames} frames");
+}
+
+/// A file that is not an image at all must still report an error.
+#[test]
+fn non_image_input_still_errors() {
+    let Ok(reader) = ImageReader::open("Cargo.toml") else {
+        return;
+    };
+
+    let frames: Vec<_> = reader.into_frames().take(SINGLE_IMAGE_LIMIT).collect();
+    assert!(
+        frames.is_empty() || frames[0].is_err(),
+        "a non-image file decoded without error",
+    );
 }

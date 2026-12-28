@@ -1108,7 +1108,6 @@ pub struct BmpDecoder<R> {
 
     /// Current decoder state for resumable decoding.
     state: DecoderState,
-    decoded: bool,
 }
 
 impl<R: BufRead + Seek> BmpDecoder<R> {
@@ -1134,7 +1133,6 @@ impl<R: BufRead + Seek> BmpDecoder<R> {
             icc_profile: None,
             spec_strictness: SpecCompliance::default(),
             state: DecoderState::default(),
-            decoded: false,
         }
     }
 
@@ -2472,15 +2470,16 @@ impl<R: BufRead + Seek> ImageDecoder for BmpDecoder<R> {
         let layout = self.prepare_image()?;
         assert_eq!(u64::try_from(buf.len()), Ok(layout.total_bytes()));
         self.read_image_data(buf)?;
-        self.decoded = true;
         Ok(DecodedImageAttributes::default())
     }
 
     fn more_images(&self) -> crate::io::SequenceControl {
-        if self.decoded {
-            crate::io::SequenceControl::None
-        } else {
-            crate::io::SequenceControl::MaybeMore
+        // BMP holds a single image, so the one decoded image is also the last. This reads the
+        // existing decoding state rather than a separate flag, so it also covers `read_image_data`,
+        // which the ICO decoder calls instead of `read_image`.
+        match self.state {
+            DecoderState::ImageDecoded => crate::io::SequenceControl::None,
+            _ => crate::io::SequenceControl::MaybeMore,
         }
     }
 }

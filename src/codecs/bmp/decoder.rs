@@ -1,5 +1,6 @@
 use crate::io::DecoderPreparedImage;
 use crate::utils::vec_try_with_capacity;
+
 use std::cmp::{self, Ordering};
 use std::io::{self, BufRead, Seek, SeekFrom};
 use std::iter::{repeat, Rev};
@@ -1107,6 +1108,7 @@ pub struct BmpDecoder<R> {
 
     /// Current decoder state for resumable decoding.
     state: DecoderState,
+    decoded: bool,
 }
 
 impl<R: BufRead + Seek> BmpDecoder<R> {
@@ -1132,6 +1134,7 @@ impl<R: BufRead + Seek> BmpDecoder<R> {
             icc_profile: None,
             spec_strictness: SpecCompliance::default(),
             state: DecoderState::default(),
+            decoded: false,
         }
     }
 
@@ -2469,7 +2472,16 @@ impl<R: BufRead + Seek> ImageDecoder for BmpDecoder<R> {
         let layout = self.prepare_image()?;
         assert_eq!(u64::try_from(buf.len()), Ok(layout.total_bytes()));
         self.read_image_data(buf)?;
+        self.decoded = true;
         Ok(DecodedImageAttributes::default())
+    }
+
+    fn more_images(&self) -> crate::io::SequenceControl {
+        if self.decoded {
+            crate::io::SequenceControl::None
+        } else {
+            crate::io::SequenceControl::MaybeMore
+        }
     }
 }
 

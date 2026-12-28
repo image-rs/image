@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 /// QOI decoder
 pub struct QoiDecoder<R> {
     decoder: qoi::Decoder<R>,
+    decoded: bool,
 }
 
 impl<R> QoiDecoder<R>
@@ -19,7 +20,10 @@ where
     /// Creates a new decoder that decodes from the stream ```reader```
     pub fn new(reader: R) -> ImageResult<Self> {
         let decoder = qoi::Decoder::from_stream(reader).map_err(decoding_error)?;
-        Ok(Self { decoder })
+        Ok(Self {
+            decoder,
+            decoded: false,
+        })
     }
 }
 
@@ -40,7 +44,16 @@ impl<R: Read> ImageDecoder for QoiDecoder<R> {
 
     fn read_image(&mut self, buf: &mut [u8]) -> ImageResult<DecodedImageAttributes> {
         self.decoder.decode_to_buf(buf).map_err(decoding_error)?;
+        self.decoded = true;
         Ok(DecodedImageAttributes::default())
+    }
+
+    fn more_images(&self) -> crate::io::SequenceControl {
+        if self.decoded {
+            crate::io::SequenceControl::None
+        } else {
+            crate::io::SequenceControl::MaybeMore
+        }
     }
 }
 

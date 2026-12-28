@@ -43,6 +43,7 @@ pub struct TgaDecoder<R> {
 
     header: Header,
     color_map: Option<ColorMap>,
+    decoded: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialOrd, PartialEq)]
@@ -243,6 +244,7 @@ impl<R: Read> TgaDecoder<R> {
 
             header,
             color_map,
+            decoded: false,
         })
     }
 
@@ -454,9 +456,18 @@ impl<R: Read> ImageDecoder for TgaDecoder<R> {
 
         self.reverse_encoding_in_output(buf);
 
+        self.decoded = true;
         Ok(DecodedImageAttributes {
             original_color_type: self.original_color_type,
             ..DecodedImageAttributes::default()
         })
+    }
+
+    fn more_images(&self) -> crate::io::SequenceControl {
+        if self.decoded {
+            crate::io::SequenceControl::None
+        } else {
+            crate::io::SequenceControl::MaybeMore
+        }
     }
 }

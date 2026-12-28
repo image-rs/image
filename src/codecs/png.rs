@@ -41,6 +41,7 @@ pub struct PngDecoder<R: BufRead + Seek> {
     reader: Option<png::Reader<R>>,
     color_type: ColorType,
     limits: Limits,
+    decoded: bool,
 }
 
 impl<R: BufRead + Seek> PngDecoder<R> {
@@ -61,6 +62,7 @@ impl<R: BufRead + Seek> PngDecoder<R> {
             color_type: ColorType::L8,
             reader: None,
             limits,
+            decoded: false,
         }
     }
 
@@ -379,10 +381,19 @@ impl<R: BufRead + Seek> ImageDecoder for PngDecoder<R> {
 
         big_endian_to_native_endian(buf, layout.layout.color);
 
+        self.decoded = true;
         Ok(DecodedImageAttributes {
             original_color_type: Some(original_color_type),
             ..DecodedImageAttributes::default()
         })
+    }
+
+    fn more_images(&self) -> SequenceControl {
+        if self.decoded {
+            SequenceControl::None
+        } else {
+            SequenceControl::MaybeMore
+        }
     }
 
     fn set_limits(&mut self, limits: Limits) -> ImageResult<()> {

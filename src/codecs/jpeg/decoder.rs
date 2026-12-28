@@ -16,6 +16,7 @@ pub struct JpegDecoder<R> {
     decoder: zune_jpeg::JpegDecoder<R>,
     limits: Limits,
     header: Option<HeaderData>,
+    decoded: bool,
 }
 
 struct HeaderData {
@@ -45,6 +46,7 @@ impl<R: BufRead + Seek> JpegDecoder<R> {
             decoder,
             header: None,
             limits,
+            decoded: false,
         }
     }
 
@@ -165,9 +167,18 @@ impl<R: BufRead + Seek> ImageDecoder for JpegDecoder<R> {
             ImageError::Decoding(DecodingError::new(ImageFormat::Jpeg.into(), err))
         })?;
 
+        self.decoded = true;
         Ok(DecodedImageAttributes {
             ..DecodedImageAttributes::default()
         })
+    }
+
+    fn more_images(&self) -> crate::io::SequenceControl {
+        if self.decoded {
+            crate::io::SequenceControl::None
+        } else {
+            crate::io::SequenceControl::MaybeMore
+        }
     }
 
     fn set_limits(&mut self, limits: Limits) -> ImageResult<()> {

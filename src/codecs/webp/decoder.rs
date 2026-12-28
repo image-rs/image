@@ -184,23 +184,45 @@ mod tests {
         let _ = WebPDecoder::new(data);
     }
 
+    /// Builds an extended WebP holding a 1x1 lossless image followed by an EXIF
+    /// chunk of `exif_len` bytes, which must be even.
+    fn webp_with_exif(exif_len: usize) -> Vec<u8> {
+        // "WEBP" + VP8X (EXIF flag, 1x1 canvas) + VP8L bitstream for a 1x1 image.
+        let mut body = vec![
+            0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58, 0x0a, 0x00, 0x00, 0x00, 0x08, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x56, 0x50, 0x38, 0x4c, 0x0d, 0x00,
+            0x00, 0x00, 0x2f, 0x00, 0x00, 0x00, 0x00, 0xcd, 0x55, 0x20, 0x22, 0x02, 0x11, 0x11,
+            0x09, 0x00,
+        ];
+        body.extend_from_slice(b"EXIF");
+        body.extend_from_slice(&u32::try_from(exif_len).unwrap().to_le_bytes());
+        body.extend_from_slice(b"II*\0");
+        body.resize(body.len() + exif_len - 4, 0);
+
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
     #[test]
     fn metadata_chunk_respects_max_alloc() {
-        // Extended 1x1 lossless image followed by an EXIF chunk that declares ~4 GiB
-        // but carries only a few bytes.
-        let bytes = vec![
-            0x52, 0x49, 0x46, 0x46, 0x38, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
-            0x38, 0x58, 0x0a, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x56, 0x50, 0x38, 0x4c, 0x0d, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x00,
-            0x00, 0xcd, 0x55, 0x20, 0x22, 0x02, 0x11, 0x11, 0x09, 0x00, 0x45, 0x58, 0x49, 0x46,
-            0xf0, 0xff, 0xff, 0xff, 0x49, 0x49, 0x2a, 0x00,
-        ];
+        const EXIF_LEN: usize = 4 << 20;
+        let bytes = webp_with_exif(EXIF_LEN);
 
+        // Without a cap the 4 MiB chunk is read out in full.
+        let mut decoder = WebPDecoder::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        decoder.set_limits(Limits::no_limits()).unwrap();
+        assert_eq!(
+            decoder.exif_metadata().unwrap().map(|exif| exif.len()),
+            Some(EXIF_LEN)
+        );
+
+        // The same file is rejected once `max_alloc` is smaller than the chunk.
         let mut decoder = WebPDecoder::new(std::io::Cursor::new(bytes)).unwrap();
         let mut limits = Limits::no_limits();
         limits.max_alloc = Some(1 << 20);
         decoder.set_limits(limits).unwrap();
-
         assert!(matches!(
             decoder.exif_metadata(),
             Err(ImageError::Limits(_))

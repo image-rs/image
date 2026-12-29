@@ -853,12 +853,11 @@ mod tests {
     fn extra_samples_tag_matches_alpha_channel() {
         let img_l8 = ImageBuffer::from_fn(2, 2, |x, y| Luma([(x + y) as u8]));
         let img_rgb8 = ImageBuffer::from_fn(2, 2, |x, y| Rgb([x as u8, y as u8, 0]));
-        let img_rgba8 =
-            ImageBuffer::from_fn(2, 2, |x, y| Rgba([x as u8, y as u8, 0, 128]));
+        let img_rgba8 = ImageBuffer::from_fn(2, 2, |x, y| Rgba([x as u8, y as u8, 0, 128]));
 
         let read_extra_samples = |encoded: &[u8]| {
-            let mut decoder = tiff::decoder::Decoder::new(Cursor::new(encoded))
-                .expect("Could not open TIFF");
+            let mut decoder =
+                tiff::decoder::Decoder::new(Cursor::new(encoded)).expect("Could not open TIFF");
             decoder
                 .find_tag_unsigned_vec::<u16>(tiff::tags::Tag::ExtraSamples)
                 .expect("Failed reading ExtraSamples tag")
@@ -884,10 +883,7 @@ mod tests {
         );
         let img_rgba32f: ImageBuffer<Rgba<f32>, Vec<f32>> = img_rgba8.convert();
         assert_eq!(
-            read_extra_samples(&encode(
-                img_rgba32f.as_bytes(),
-                ExtendedColorType::Rgba32F
-            )),
+            read_extra_samples(&encode(img_rgba32f.as_bytes(), ExtendedColorType::Rgba32F)),
             expected
         );
 

@@ -674,6 +674,7 @@ impl<W: Write + Seek> TiffEncoder<W> {
         width: u32,
         height: u32,
         data: &[u8],
+        extra_samples: Option<tiff::tags::ExtraSamples>,
     ) -> ImageResult<()>
     where
         [C::Inner]: tiff::encoder::TiffValue,
@@ -684,8 +685,13 @@ impl<W: Write + Seek> TiffEncoder<W> {
         let mut img_encoder = encoder
             .new_image::<C>(width, height)
             .map_err(ImageError::from_tiff_encode)?;
-        if self.icc.is_some() || self.xmp.is_some() {
+        if extra_samples.is_some() || self.icc.is_some() || self.xmp.is_some() {
             let ifd_encoder = img_encoder.encoder();
+            if let Some(extra) = extra_samples {
+                ifd_encoder
+                    .write_tag(Tag::ExtraSamples, &[extra.to_u16()][..])
+                    .map_err(ImageError::from_tiff_encode)?;
+            }
             if let Some(icc_profile) = self.icc {
                 ifd_encoder
                     .write_tag(Tag::IccProfile, icc_profile.as_slice())
@@ -724,6 +730,7 @@ impl<W: Write + Seek> ImageEncoder for TiffEncoder<W> {
         use tiff::encoder::colortype::{
             Gray16, Gray32Float, Gray8, RGB32Float, RGBA32Float, RGB16, RGB8, RGBA16, RGBA8,
         };
+        use tiff::tags::ExtraSamples::UnassociatedAlpha;
         let expected_buffer_len = color_type.buffer_size(width, height);
         assert_eq!(
             expected_buffer_len,
@@ -732,15 +739,21 @@ impl<W: Write + Seek> ImageEncoder for TiffEncoder<W> {
             buf.len(),
         );
         match color_type {
-            ExtendedColorType::L8 => self.write_tiff::<Gray8>(width, height, buf),
-            ExtendedColorType::Rgb8 => self.write_tiff::<RGB8>(width, height, buf),
-            ExtendedColorType::Rgba8 => self.write_tiff::<RGBA8>(width, height, buf),
-            ExtendedColorType::L16 => self.write_tiff::<Gray16>(width, height, buf),
-            ExtendedColorType::Rgb16 => self.write_tiff::<RGB16>(width, height, buf),
-            ExtendedColorType::Rgba16 => self.write_tiff::<RGBA16>(width, height, buf),
-            ExtendedColorType::L32F => self.write_tiff::<Gray32Float>(width, height, buf),
-            ExtendedColorType::Rgb32F => self.write_tiff::<RGB32Float>(width, height, buf),
-            ExtendedColorType::Rgba32F => self.write_tiff::<RGBA32Float>(width, height, buf),
+            ExtendedColorType::L8 => self.write_tiff::<Gray8>(width, height, buf, None),
+            ExtendedColorType::Rgb8 => self.write_tiff::<RGB8>(width, height, buf, None),
+            ExtendedColorType::Rgba8 => {
+                self.write_tiff::<RGBA8>(width, height, buf, Some(UnassociatedAlpha))
+            }
+            ExtendedColorType::L16 => self.write_tiff::<Gray16>(width, height, buf, None),
+            ExtendedColorType::Rgb16 => self.write_tiff::<RGB16>(width, height, buf, None),
+            ExtendedColorType::Rgba16 => {
+                self.write_tiff::<RGBA16>(width, height, buf, Some(UnassociatedAlpha))
+            }
+            ExtendedColorType::L32F => self.write_tiff::<Gray32Float>(width, height, buf, None),
+            ExtendedColorType::Rgb32F => self.write_tiff::<RGB32Float>(width, height, buf, None),
+            ExtendedColorType::Rgba32F => {
+                self.write_tiff::<RGBA32Float>(width, height, buf, Some(UnassociatedAlpha))
+            }
             _ => Err(ImageError::Unsupported(
                 UnsupportedError::from_format_and_kind(
                     ImageFormat::Tiff.into(),
@@ -834,5 +847,57 @@ mod tests {
 
             assert_eq!(img_rgba8, decoded_rgba8);
         }
+    }
+
+    #[test]
+    fn extra_samples_tag_matches_alpha_channel() {
+        let img_l8 = ImageBuffer::from_fn(2, 2, |x, y| Luma([(x + y) as u8]));
+        let img_rgb8 = ImageBuffer::from_fn(2, 2, |x, y| Rgb([x as u8, y as u8, 0]));
+        let img_rgba8 =
+            ImageBuffer::from_fn(2, 2, |x, y| Rgba([x as u8, y as u8, 0, 128]));
+
+        let read_extra_samples = |encoded: &[u8]| {
+            let mut decoder = tiff::decoder::Decoder::new(Cursor::new(encoded))
+                .expect("Could not open TIFF");
+            decoder
+                .find_tag_unsigned_vec::<u16>(tiff::tags::Tag::ExtraSamples)
+                .expect("Failed reading ExtraSamples tag")
+        };
+
+        let encode = |buf: &[u8], ct: ExtendedColorType| {
+            let mut encoded = Vec::new();
+            TiffEncoder::new(Cursor::new(&mut encoded))
+                .write_image(buf, 2, 2, ct)
+                .expect("Could not encode TIFF");
+            encoded
+        };
+
+        let expected = Some(vec![tiff::tags::ExtraSamples::UnassociatedAlpha.to_u16()]);
+        assert_eq!(
+            read_extra_samples(&encode(img_rgba8.as_bytes(), ExtendedColorType::Rgba8)),
+            expected
+        );
+        let img_rgba16: ImageBuffer<Rgba<u16>, Vec<u16>> = img_rgba8.convert();
+        assert_eq!(
+            read_extra_samples(&encode(img_rgba16.as_bytes(), ExtendedColorType::Rgba16)),
+            expected
+        );
+        let img_rgba32f: ImageBuffer<Rgba<f32>, Vec<f32>> = img_rgba8.convert();
+        assert_eq!(
+            read_extra_samples(&encode(
+                img_rgba32f.as_bytes(),
+                ExtendedColorType::Rgba32F
+            )),
+            expected
+        );
+
+        assert_eq!(
+            read_extra_samples(&encode(img_rgb8.as_bytes(), ExtendedColorType::Rgb8)),
+            None
+        );
+        assert_eq!(
+            read_extra_samples(&encode(img_l8.as_bytes(), ExtendedColorType::L8)),
+            None
+        );
     }
 }

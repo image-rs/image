@@ -22,7 +22,7 @@ pub(crate) use sample::gaussian_blur_dyn_image;
 pub use self::colorops::{
     brighten, brighten_in_place, contrast, contrast_in_place, dither, grayscale, grayscale_alpha,
     grayscale_with_type, grayscale_with_type_alpha, huerotate, huerotate_in_place, index_colors,
-    invert, BiLevel, ColorMap,
+    invert, invert_alpha, BiLevel, ColorMap,
 };
 
 mod affine;

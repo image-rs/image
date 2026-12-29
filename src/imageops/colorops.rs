@@ -82,6 +82,26 @@ pub fn invert<I: GenericImage>(image: &mut I) {
     }
 }
 
+/// Invert the alpha channel of each pixel within the supplied image.
+/// This function operates in place.
+///
+/// The color channels are left untouched. Pixels without an alpha channel are unchanged.
+/// The alpha value `a` becomes `max - a`, where `max` is the maximum value of the subpixel
+/// type (`1.0` for floating point types).
+pub fn invert_alpha<I: GenericImage>(image: &mut I) {
+    let (width, height) = image.dimensions();
+    let max = <I::Pixel as Pixel>::Subpixel::DEFAULT_MAX_VALUE;
+
+    for y in 0..height {
+        for x in 0..width {
+            let mut p = image.get_pixel(x, y);
+            p.apply_with_alpha(|c| c, |a| max - a);
+
+            image.put_pixel(x, y, p);
+        }
+    }
+}
+
 /// Adjust the contrast of the supplied image.
 /// ```contrast``` is the amount to adjust the contrast by.
 /// Negative values decrease the contrast and positive values increase the contrast.
@@ -676,6 +696,37 @@ mod test {
         invert(&mut image);
         assert_pixels_eq!(&image, &expected);
     }
+    #[test]
+    fn test_invert_alpha() {
+        use crate::{Rgba, RgbaImage};
+
+        let mut image: RgbaImage =
+            ImageBuffer::from_raw(2, 1, vec![10u8, 20u8, 30u8, 0u8, 40u8, 50u8, 60u8, 200u8])
+                .unwrap();
+        let expected: RgbaImage =
+            ImageBuffer::from_raw(2, 1, vec![10u8, 20u8, 30u8, 255u8, 40u8, 50u8, 60u8, 55u8])
+                .unwrap();
+
+        invert_alpha(&mut image);
+        assert_pixels_eq!(&image, &expected);
+
+        // Other subpixel types use their own maximum.
+        let mut image16: ImageBuffer<Rgba<u16>, Vec<u16>> =
+            ImageBuffer::from_raw(1, 1, vec![1u16, 2, 3, 1000]).unwrap();
+        invert_alpha(&mut image16);
+        assert_eq!(image16.get_pixel(0, 0).0, [1, 2, 3, u16::MAX - 1000]);
+
+        let mut image32: ImageBuffer<Rgba<f32>, Vec<f32>> =
+            ImageBuffer::from_raw(1, 1, vec![0.1f32, 0.2, 0.3, 0.25]).unwrap();
+        invert_alpha(&mut image32);
+        assert_eq!(image32.get_pixel(0, 0).0, [0.1, 0.2, 0.3, 0.75]);
+
+        // No alpha channel: unchanged.
+        let mut gray: GrayImage = ImageBuffer::from_raw(2, 1, vec![5u8, 6u8]).unwrap();
+        invert_alpha(&mut gray);
+        assert_eq!(gray.as_raw(), &vec![5u8, 6u8]);
+    }
+
     #[test]
     fn test_brighten() {
         let image: GrayImage =

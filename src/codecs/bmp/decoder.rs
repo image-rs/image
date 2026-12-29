@@ -116,6 +116,10 @@ impl ParsedCoreHeader {
         let width = i32::from(u16::from_le_bytes(buffer[0..2].try_into().unwrap()));
         let height = i32::from(u16::from_le_bytes(buffer[2..4].try_into().unwrap()));
 
+        if width == 0 || height == 0 {
+            return Err(DecoderError::InvalidHeight.into());
+        }
+
         let planes = u16::from_le_bytes(buffer[4..6].try_into().unwrap());
         if spec_strictness == SpecCompliance::Strict && planes != 1 {
             return Err(DecoderError::MoreThanOnePlane.into());
@@ -175,6 +179,10 @@ impl ParsedInfoHeader {
         } else {
             false
         };
+
+        if height == 0 {
+            return Err(DecoderError::InvalidHeight.into());
+        }
 
         let planes = u16::from_le_bytes(buffer[8..10].try_into().unwrap());
         if spec_strictness == SpecCompliance::Strict && planes != 1 {
@@ -727,7 +735,7 @@ fn read_scanline(
             return Ok(());
         };
 
-        if Ok(head.len()) == usize::try_from(end_pos - current_pos) {
+        if Ok(head.len()) == usize::try_from(end_pos.saturating_sub(current_pos)) {
             reader.read_exact(head)?;
             *last = b'\0';
             return Ok(());

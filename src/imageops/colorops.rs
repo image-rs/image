@@ -85,6 +85,7 @@ pub fn invert<I: GenericImage>(image: &mut I) {
 /// Adjust the contrast of the supplied image.
 /// ```contrast``` is the amount to adjust the contrast by.
 /// Negative values decrease the contrast and positive values increase the contrast.
+/// The alpha channel is left unchanged.
 ///
 /// *[See also `contrast_in_place`.][contrast_in_place]*
 pub fn contrast<I, P, S>(image: &I, contrast: f32) -> ImageBuffer<P, Vec<S>>
@@ -101,14 +102,17 @@ where
     let percent = ((100.0 + contrast) / 100.0).powi(2);
 
     for (x, y, pixel) in image.pixels() {
-        let f = pixel.map(|b| {
-            let c: f32 = NumCast::from(b).unwrap();
+        let f = pixel.map_with_alpha(
+            |b| {
+                let c: f32 = NumCast::from(b).unwrap();
 
-            let d = ((c / max - 0.5) * percent + 0.5) * max;
-            let e = clamp(d, 0.0, max);
+                let d = ((c / max - 0.5) * percent + 0.5) * max;
+                let e = clamp(d, 0.0, max);
 
-            NumCast::from(e).unwrap()
-        });
+                NumCast::from(e).unwrap()
+            },
+            |alpha| alpha,
+        );
         out.put_pixel(x, y, f);
     }
 
@@ -134,14 +138,17 @@ where
     // TODO find a way to use pixels?
     for y in 0..height {
         for x in 0..width {
-            let f = image.get_pixel(x, y).map(|b| {
-                let c: f32 = NumCast::from(b).unwrap();
+            let f = image.get_pixel(x, y).map_with_alpha(
+                |b| {
+                    let c: f32 = NumCast::from(b).unwrap();
 
-                let d = ((c / max - 0.5) * percent + 0.5) * max;
-                let e = clamp(d, 0.0, max);
+                    let d = ((c / max - 0.5) * percent + 0.5) * max;
+                    let e = clamp(d, 0.0, max);
 
-                NumCast::from(e).unwrap()
-            });
+                    NumCast::from(e).unwrap()
+                },
+                |alpha| alpha,
+            );
 
             image.put_pixel(x, y, f);
         }
@@ -697,6 +704,34 @@ mod test {
 
         brighten_in_place(&mut image, 10);
         assert_pixels_eq!(&image, &expected);
+    }
+
+    #[test]
+    fn test_contrast_preserves_alpha() {
+        use crate::{Rgba, RgbaImage};
+
+        // Fully transparent and fully opaque pixels: adjusting the contrast
+        // of the color channels must not make the first semi-opaque or the
+        // second translucent.
+        let image: RgbaImage =
+            ImageBuffer::from_raw(2, 1, vec![100, 150, 200, 0, 100, 150, 200, 255]).unwrap();
+
+        for amount in [-100.0, 100.0] {
+            let adjusted = contrast(&image, amount);
+            assert_eq!(adjusted.get_pixel(0, 0).0[3], 0);
+            assert_eq!(adjusted.get_pixel(1, 0).0[3], 255);
+
+            let mut in_place = image.clone();
+            contrast_in_place(&mut in_place, amount);
+            assert_eq!(in_place, adjusted);
+        }
+
+        // The color channels are still adjusted: at -100 every channel is
+        // pulled to the midpoint.
+        assert_eq!(
+            contrast(&image, -100.0).get_pixel(1, 0),
+            &Rgba([127, 127, 127, 255])
+        );
     }
 
     #[allow(clippy::type_complexity)]

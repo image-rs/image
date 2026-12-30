@@ -114,6 +114,27 @@ impl<R: Read> TgaDecoder<R> {
             )));
         }
 
+        match image_type {
+            ImageType::NoImageData => {
+                return Err(ImageError::Decoding(DecodingError::new(
+                    ImageFormat::Tga.into(),
+                    "TGA image contains no image data",
+                )));
+            }
+            ImageType::Unknown => {
+                return Err(ImageError::Unsupported(
+                    UnsupportedError::from_format_and_kind(
+                        ImageFormat::Tga.into(),
+                        UnsupportedErrorKind::GenericFeature(format!(
+                            "Image type {}",
+                            header.image_type
+                        )),
+                    ),
+                ));
+            }
+            _ => {}
+        }
+
         if image_type.is_color_mapped() {
             if header.map_type != 1 {
                 return Err(ImageError::Decoding(DecodingError::new(
@@ -458,5 +479,67 @@ impl<R: Read> ImageDecoder for TgaDecoder<R> {
             original_color_type: self.original_color_type,
             ..DecodedImageAttributes::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TgaDecoder;
+    use crate::error::ImageError;
+    use std::io::Cursor;
+
+    fn tga_header(image_type: u8, pixel_depth: u8, image_desc: u8) -> [u8; 20] {
+        [
+            0,          // id_length
+            0,          // map_type
+            image_type, // image_type
+            0,
+            0, // map_origin
+            0,
+            0, // map_length
+            0, // map_entry_size
+            0,
+            0, // x_origin
+            0,
+            0, // y_origin
+            1,
+            0, // width = 1
+            1,
+            0,           // height = 1
+            pixel_depth, // pixel_depth
+            image_desc,  // image_desc
+            0xaa,
+            0xbb, // trailing pixel bytes
+        ]
+    }
+
+    #[test]
+    fn rejects_no_image_data_type() {
+        for (pixel_depth, image_desc) in [(8, 0), (16, 8), (8, 8)] {
+            let data = tga_header(0, pixel_depth, image_desc);
+            let err = TgaDecoder::new(Cursor::new(&data[..]))
+                .err()
+                .expect("image_type=0 (NoImageData) must be rejected");
+            assert!(
+                matches!(err, ImageError::Decoding(_)),
+                "expected Decoding error for image_type=0, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_image_types() {
+        for image_type in [4u8, 8, 12, 32, 33, 255] {
+            for (pixel_depth, image_desc) in [(8, 0), (16, 8), (8, 8)] {
+                let data = tga_header(image_type, pixel_depth, image_desc);
+                let err = TgaDecoder::new(Cursor::new(&data[..]))
+                    .err()
+                    .expect("unknown image_type must be rejected");
+                assert!(
+                    matches!(err, ImageError::Unsupported(_)),
+                    "expected Unsupported error for image_type={image_type}, got {err:?}"
+                );
+            }
+        }
     }
 }

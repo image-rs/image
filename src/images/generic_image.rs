@@ -310,8 +310,8 @@ pub trait GenericImage: GenericImageView {
     /// The destination rectangle of the copy is specified with the top-left corner placed at (x, y).
     ///
     /// # Returns
-    /// `true` if the copy was successful, `false` if the image could not
-    /// be copied due to size constraints.
+    /// `true` if the copy was successful, `false` if the source or destination rectangle is not
+    /// fully contained in the image.
     fn copy_within(&mut self, source: Rect, x: u32, y: u32) -> bool {
         let Rect {
             x: sx,
@@ -321,9 +321,8 @@ pub trait GenericImage: GenericImageView {
         } = source;
         let dx = x;
         let dy = y;
-        assert!(sx < self.width() && dx < self.width());
-        assert!(sy < self.height() && dy < self.height());
-        if self.width() - dx.max(sx) < width || self.height() - dy.max(sy) < height {
+        let target = Rect { x, y, ..source };
+        if source.test_in_bounds_of(self).is_err() || target.test_in_bounds_of(self).is_err() {
             return false;
         }
         // since `.rev()` creates a new dype we would either have to go with dynamic dispatch for the ranges
@@ -539,6 +538,24 @@ mod tests {
         assert!(!image
             .sub_image(Rect::from_xy_ranges(0..4, 0..4))
             .copy_within(Rect::from_xy_ranges(1..5, 0..4), 0, 0));
+    }
+
+    #[test]
+    fn test_generic_image_copy_within_origin_oob() {
+        let mut image: GrayImage = ImageBuffer::from_raw(4, 4, vec![0u8; 16]).unwrap();
+        let mut image = image.sub_image(Rect::from_xy_ranges(0..4, 0..4));
+        let pixel = |x, y| Rect {
+            x,
+            y,
+            width: 1,
+            height: 1,
+        };
+        assert!(!image.copy_within(pixel(4, 0), 0, 0));
+        assert!(!image.copy_within(pixel(0, 4), 0, 0));
+        assert!(!image.copy_within(pixel(0, 0), 4, 0));
+        assert!(!image.copy_within(pixel(0, 0), 0, 4));
+        assert!(!image.copy_within(pixel(u32::MAX, 0), 0, 0));
+        assert!(!image.copy_within(pixel(0, 0), 0, u32::MAX));
     }
 
     #[test]

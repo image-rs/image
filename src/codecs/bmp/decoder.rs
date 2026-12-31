@@ -554,6 +554,18 @@ impl<'a> Iterator for RowIterator<'a> {
             Chunker::FromBottom(ref mut chunks) => chunks.next(),
         }
     }
+
+    // Resumable RLE decoding skips over already-decoded rows on every retry.
+    // The default `nth` would advance one row at a time, making the total
+    // retry cost quadratic in the number of rows; delegate to the underlying
+    // chunk iterators, which skip in constant time.
+    #[inline(always)]
+    fn nth(&mut self, n: usize) -> Option<&'a mut [u8]> {
+        match self.chunks {
+            Chunker::FromTop(ref mut chunks) => chunks.nth(n),
+            Chunker::FromBottom(ref mut chunks) => chunks.nth(n),
+        }
+    }
 }
 
 /// All errors that can occur when attempting to parse a BMP

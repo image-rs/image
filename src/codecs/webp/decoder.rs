@@ -50,6 +50,7 @@ impl<R: BufRead + Seek> ImageDecoder for WebPDecoder<R> {
             icc: DecodedMetadataHint::InHeader,
             exif: DecodedMetadataHint::InHeader,
             xmp: DecodedMetadataHint::InHeader,
+            supports_animation: true,
             ..FormatAttributes::default()
         }
     }
@@ -227,5 +228,13 @@ mod tests {
             decoder.exif_metadata(),
             Err(ImageError::Limits(_))
         ));
+    }
+
+    #[test]
+    fn supports_animation_attribute() {
+        let file = std::fs::File::open("tests/images/webp/extended_images/anim.webp").unwrap();
+        let decoder = WebPDecoder::new(std::io::BufReader::new(file)).unwrap();
+        assert!(decoder.has_animation());
+        assert!(decoder.format_attributes().supports_animation);
     }
 }

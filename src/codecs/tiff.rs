@@ -178,8 +178,17 @@ where
 
         let max_intermediate_alloc = max_alloc.saturating_sub(info.total_bytes_buffer());
         let mut tiff_limits: tiff::decoder::Limits = Default::default();
+        // The decoding budget must NOT be shrunk to this image's byte size:
+        // the inner decoder charges more than the image's samples against
+        // it. Reading a directory reserves its value lists against the
+        // same budget (in units of the value type), so a budget of exactly
+        // the image's bytes leaves nothing for the next directory and
+        // every multi-page file fails on its second page with a memory
+        // limit error. The budget is a ceiling for single allocations,
+        // not a reservation ledger: keep it at the configured sum and
+        // take this image's reservation out of the intermediate share.
         tiff_limits.decoding_buffer_size =
-            usize::try_from(max_alloc - max_intermediate_alloc).unwrap_or(usize::MAX);
+            usize::try_from(max_alloc).unwrap_or(usize::MAX);
         tiff_limits.intermediate_buffer_size =
             usize::try_from(max_intermediate_alloc).unwrap_or(usize::MAX);
         tiff_limits.ifd_value_size = tiff_limits.intermediate_buffer_size;
@@ -469,81 +478,85 @@ impl<R: BufRead + Seek> ImageDecoder for TiffDecoder<R> {
             )));
         }
 
-        if layout.planes > 1 {
-            // Note that we do not support planar layouts if we have to do conversion. Yet. See a
-            // more detailed comment in the implementation.
-            self.interleave_planes(info, layout, buf)?;
-            return Ok(DecodedImageAttributes::default());
-        }
-
-        match &self.buffer {
-            DecodingResult::U8(v) if info.original_color_type == ExtendedColorType::Cmyk8 => {
-                let buf = buf.as_chunks_mut::<3>().0;
-                for (cmyk, rgb) in v.as_chunks::<4>().0.iter().zip(buf) {
-                    *rgb = cmyk_to_rgb(cmyk);
-                }
-            }
-            DecodingResult::U16(v) if info.original_color_type == ExtendedColorType::Cmyk16 => {
-                let buf = buf.as_chunks_mut::<6>().0;
-                for (cmyk, rgb) in v.as_chunks::<4>().0.iter().zip(buf) {
-                    *rgb = bytemuck::cast(cmyk_to_rgb16(cmyk));
-                }
-            }
-            DecodingResult::U8(v) if info.original_color_type == ExtendedColorType::L1 => {
-                let width = info.dimensions.0;
-                let row_bytes = width.div_ceil(8);
-
-                for (in_row, out_row) in v
-                    .chunks_exact(row_bytes as usize)
-                    .zip(buf.chunks_exact_mut(width as usize))
-                {
-                    out_row.copy_from_slice(&utils::expand_bits(1, width, in_row));
-                }
-            }
-            DecodingResult::U8(v) if info.original_color_type == ExtendedColorType::YCbCr8 => {
-                let [lr, lg, lb] = info.ycbcr_coefficients;
-                let ycbcr = v.as_chunks::<3>().0;
-                let out = buf.as_chunks_mut::<3>().0;
-
-                ycbcr_to_rgb8(ycbcr, lr, lg, lb, out);
-            }
-            DecodingResult::U8(v) => {
-                buf.copy_from_slice(v);
-            }
-            DecodingResult::U16(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::U32(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::U64(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::I8(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::I16(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::I32(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::I64(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::F32(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::F64(v) => {
-                buf.copy_from_slice(bytemuck::cast_slice(v));
-            }
-            DecodingResult::F16(_) => unreachable!(),
-        }
-
         let orientation = reader
             .find_tag(Tag::Orientation)
             .map_err(ImageError::from_tiff_decode)?
             .and_then(|v| Orientation::from_exif(v.into_u16().ok()?.min(255) as u8));
+
+        if layout.planes > 1 {
+            // Note that we do not support planar layouts if we have to do conversion. Yet. See a
+            // more detailed comment in the implementation.
+            // This must not return early: the orientation below and, above all, the
+            // `Consumed` transition apply to planar images exactly as to chunky ones.
+            // Returning here left the wrapper believing the image was still unread while
+            // the inner decoder still pointed at its directory, so a sequence loop decoded
+            // the first page of a multi-page planar file forever.
+            self.interleave_planes(info, layout, buf)?;
+        } else {
+            match &self.buffer {
+                DecodingResult::U8(v) if info.original_color_type == ExtendedColorType::Cmyk8 => {
+                    let buf = buf.as_chunks_mut::<3>().0;
+                    for (cmyk, rgb) in v.as_chunks::<4>().0.iter().zip(buf) {
+                        *rgb = cmyk_to_rgb(cmyk);
+                    }
+                }
+                DecodingResult::U16(v) if info.original_color_type == ExtendedColorType::Cmyk16 => {
+                    let buf = buf.as_chunks_mut::<6>().0;
+                    for (cmyk, rgb) in v.as_chunks::<4>().0.iter().zip(buf) {
+                        *rgb = bytemuck::cast(cmyk_to_rgb16(cmyk));
+                    }
+                }
+                DecodingResult::U8(v) if info.original_color_type == ExtendedColorType::L1 => {
+                    let width = info.dimensions.0;
+                    let row_bytes = width.div_ceil(8);
+
+                    for (in_row, out_row) in v
+                        .chunks_exact(row_bytes as usize)
+                        .zip(buf.chunks_exact_mut(width as usize))
+                    {
+                        out_row.copy_from_slice(&utils::expand_bits(1, width, in_row));
+                    }
+                }
+                DecodingResult::U8(v) if info.original_color_type == ExtendedColorType::YCbCr8 => {
+                    let [lr, lg, lb] = info.ycbcr_coefficients;
+                    let ycbcr = v.as_chunks::<3>().0;
+                    let out = buf.as_chunks_mut::<3>().0;
+
+                    ycbcr_to_rgb8(ycbcr, lr, lg, lb, out);
+                }
+                DecodingResult::U8(v) => {
+                    buf.copy_from_slice(v);
+                }
+                DecodingResult::U16(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::U32(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::U64(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::I8(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::I16(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::I32(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::I64(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::F32(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::F64(v) => {
+                    buf.copy_from_slice(bytemuck::cast_slice(v));
+                }
+                DecodingResult::F16(_) => unreachable!(),
+            }
+        }
 
         // Indicate to advance.
         self.info = ImageState::Consumed;
@@ -564,14 +577,28 @@ impl<R: BufRead + Seek> ImageDecoder for TiffDecoder<R> {
     }
 
     fn more_images(&self) -> crate::io::SequenceControl {
-        self.inner
-            .as_ref()
-            .and_then(|reader| {
-                reader
-                    .more_images()
-                    .then_some(crate::io::SequenceControl::MaybeMore)
-            })
-            .unwrap_or(crate::io::SequenceControl::None)
+        // Two states have to agree here, and only one of them knows about the
+        // current image. The inner decoder's `more_images` reports whether a
+        // directory follows the one it points at; it says nothing about
+        // whether that directory has been read. Delegating to it alone made a
+        // single-page file report `None` before its only image was read, and
+        // let multi-page files work only by the accident that advancement is
+        // lazy. The wrapper's own state answers first.
+        match self.info {
+            ImageState::Initial | ImageState::At(_) => match self.inner {
+                Some(_) => crate::io::SequenceControl::MaybeMore,
+                None => crate::io::SequenceControl::None,
+            },
+            ImageState::Consumed => self
+                .inner
+                .as_ref()
+                .and_then(|reader| {
+                    reader
+                        .more_images()
+                        .then_some(crate::io::SequenceControl::MaybeMore)
+                })
+                .unwrap_or(crate::io::SequenceControl::None),
+        }
     }
 }
 

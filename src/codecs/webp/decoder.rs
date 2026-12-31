@@ -34,6 +34,21 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
         self.inner.is_animated()
     }
 
+    /// How many images this decoder will yield: the animation's frame count,
+    /// or one for a still image.
+    ///
+    /// The inner decoder reports zero frames for a still image, because it is
+    /// counting animation frames. Comparing `current` against that zero made
+    /// a still WebP report no images before it was read and more images
+    /// forever afterwards.
+    fn image_count(&self) -> u32 {
+        if self.inner.is_animated() {
+            self.inner.num_frames()
+        } else {
+            1
+        }
+    }
+
     /// Sets the background color if the image is an extended and animated webp.
     pub fn set_background_color(&mut self, color: Rgba<u8>) -> ImageResult<()> {
         self.inner
@@ -77,7 +92,7 @@ impl<R: BufRead + Seek> ImageDecoder for WebPDecoder<R> {
     fn read_image(&mut self, buf: &mut [u8]) -> ImageResult<DecodedImageAttributes> {
         let is_animated = self.inner.is_animated();
 
-        if is_animated && self.current == self.inner.num_frames() {
+        if self.current >= self.image_count() {
             return Err(ImageError::Parameter(ParameterError::from_kind(
                 ParameterErrorKind::NoMoreData,
             )));
@@ -141,7 +156,7 @@ impl<R: BufRead + Seek> ImageDecoder for WebPDecoder<R> {
     }
 
     fn more_images(&self) -> SequenceControl {
-        if self.current == self.inner.num_frames() {
+        if self.current >= self.image_count() {
             SequenceControl::None
         } else {
             SequenceControl::MaybeMore

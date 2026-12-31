@@ -1401,9 +1401,8 @@ where
         } = source;
         let dx = x;
         let dy = y;
-        assert!(sx < self.width() && dx < self.width());
-        assert!(sy < self.height() && dy < self.height());
-        if self.width() - dx.max(sx) < width || self.height() - dy.max(sy) < height {
+        let target = Rect { x, y, ..source };
+        if source.test_in_bounds_of(self).is_err() || target.test_in_bounds_of(self).is_err() {
             return false;
         }
 
@@ -1412,7 +1411,7 @@ where
                 let sy = sy + y;
                 let dy = dy + y;
                 let Range { start, .. } = self.pixel_indices_unchecked(sx, sy);
-                let Range { end, .. } = self.pixel_indices_unchecked(sx + width - 1, sy);
+                let end = self.pixel_indices_unchecked(sx + width, sy).start;
                 let dst = self.pixel_indices_unchecked(dx, dy).start;
                 self.data.copy_within(start..end, dst);
             }
@@ -1421,7 +1420,7 @@ where
                 let sy = sy + y;
                 let dy = dy + y;
                 let Range { start, .. } = self.pixel_indices_unchecked(sx, sy);
-                let Range { end, .. } = self.pixel_indices_unchecked(sx + width - 1, sy);
+                let end = self.pixel_indices_unchecked(sx + width, sy).start;
                 let dst = self.pixel_indices_unchecked(dx, dy).start;
                 self.data.copy_within(start..end, dst);
             }
@@ -2096,6 +2095,39 @@ mod test {
         assert!(!image.copy_within(Rect { x: 0, y: 1, width: 4, height: 4 }, 0, 0));
         assert!(!image.copy_within(Rect { x: 0, y: 0, width: 4, height: 4 }, 0, 1));
         assert!(!image.copy_within(Rect { x: 1, y: 1, width: 4, height: 4 }, 0, 0));
+    }
+
+    #[test]
+    fn test_image_buffer_copy_within_origin_oob() {
+        let mut image: GrayImage = ImageBuffer::from_raw(4, 4, vec![0u8; 16]).unwrap();
+        let pixel = |x, y| Rect {
+            x,
+            y,
+            width: 1,
+            height: 1,
+        };
+        assert!(!image.copy_within(pixel(4, 0), 0, 0));
+        assert!(!image.copy_within(pixel(0, 4), 0, 0));
+        assert!(!image.copy_within(pixel(0, 0), 4, 0));
+        assert!(!image.copy_within(pixel(0, 0), 0, 4));
+        assert!(!image.copy_within(pixel(u32::MAX, 0), 0, 0));
+        assert!(!image.copy_within(pixel(0, 0), 0, u32::MAX));
+    }
+
+    #[test]
+    fn test_image_buffer_copy_within_empty() {
+        let mut image: GrayImage = ImageBuffer::from_raw(4, 4, (0..16).collect()).unwrap();
+        let original = image.clone();
+        for (x, y, width, height) in [(0, 0, 0, 4), (0, 0, 4, 0), (4, 4, 0, 0)] {
+            let source = Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            assert!(image.copy_within(source, 0, 0));
+        }
+        assert_eq!(image, original);
     }
 
     #[test]

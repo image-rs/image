@@ -1,5 +1,6 @@
 use std::ops::{Index, IndexMut};
 
+use bytemuck::TransparentWrapper;
 use num_traits::Zero;
 
 use crate::{
@@ -356,6 +357,10 @@ $(#[$doc])*
 #[allow(missing_docs)]
 pub struct $ident<T> (pub [T; $channels]);
 
+// SAFETY: Each pixel is repr(transparent) over its only field, a public
+// channel array. Every array value is a valid pixel and vice versa.
+unsafe impl<T> TransparentWrapper<[T; $channels]> for $ident<T> {}
+
 impl<T: $($bound+)*> Pixel for $ident<T> {
     type Subpixel = T;
 
@@ -388,33 +393,29 @@ impl<T: $($bound+)*> Pixel for $ident<T> {
     #[track_caller]
     fn from_slice(slice: &[T]) -> &$ident<T> {
         assert_eq!(slice.len(), $channels);
-        unsafe { &*(slice.as_ptr() as *const $ident<T>) }
+        Self::wrap_ref(slice.try_into().unwrap())
     }
 
     #[track_caller]
     fn from_slice_mut(slice: &mut [T]) -> &mut $ident<T> {
         assert_eq!(slice.len(), $channels);
-        unsafe { &mut *(slice.as_mut_ptr() as *mut $ident<T>) }
+        Self::wrap_mut(slice.try_into().unwrap())
     }
 
-    fn pixels_from_channels(slice: &[T]) -> &[ $ident<T>] {
-        let len = slice.len() / $channels;
-        unsafe { std::slice::from_raw_parts(slice.as_ptr() as *const $ident<T>, len) }
+    fn pixels_from_channels(slice: &[T]) -> &[$ident<T>] {
+        Self::wrap_slice(slice.as_chunks::<$channels>().0)
     }
 
-    fn pixels_from_channels_mut(slice: &mut [T]) -> &mut [ $ident<T>] {
-        let len = slice.len() / $channels;
-        unsafe { std::slice::from_raw_parts_mut(slice.as_mut_ptr() as *mut $ident<T>, len) }
+    fn pixels_from_channels_mut(slice: &mut [T]) -> &mut [$ident<T>] {
+        Self::wrap_slice_mut(slice.as_chunks_mut::<$channels>().0)
     }
 
     fn pixels_as_channels(slice: &[$ident<T>]) -> &[T] {
-        let len = slice.len() * $channels;
-        unsafe { std::slice::from_raw_parts(slice.as_ptr() as *const T, len) }
+        Self::peel_slice(slice).as_flattened()
     }
 
     fn pixels_as_channels_mut(slice: &mut [$ident<T>]) -> &mut [T] {
-        let len = slice.len() * $channels;
-        unsafe { std::slice::from_raw_parts_mut(slice.as_mut_ptr() as *mut T, len) }
+        Self::peel_slice_mut(slice).as_flattened_mut()
     }
 
     fn broadcast(val: T) -> $ident<T> {
@@ -999,6 +1000,46 @@ impl<T: Primitive> Invert for Rgb<T> {
 #[cfg(test)]
 mod tests {
     use super::{Luma, LumaA, Pixel, Rgb, Rgba};
+
+    #[test]
+    fn pixel_views_preserve_complete_pixels_and_remainders() {
+        fn check<P: Pixel<Subpixel = u16>>() {
+            let width = usize::from(P::CHANNEL_COUNT);
+            for len in 0..=12 {
+                let mut data: Vec<u16> = (0..len as u16).collect();
+                let end = len - len % width;
+                let pixels = P::pixels_from_channels(&data);
+                assert_eq!(pixels.len(), len / width);
+                assert_eq!(P::pixels_as_channels(pixels), &data[..end]);
+                if len == width {
+                    assert_eq!(P::from_slice(&data).channels(), &data);
+                    P::from_slice_mut(&mut data).channels_mut()[0] = 42;
+                    assert_eq!(data[0], 42);
+                }
+                let pixels = P::pixels_from_channels_mut(&mut data);
+                P::pixels_as_channels_mut(pixels).fill(99);
+                assert!(data[..end].iter().all(|&x| x == 99));
+                assert!(data[end..].iter().copied().eq(end as u16..len as u16));
+            }
+        }
+
+        check::<Luma<u16>>();
+        check::<LumaA<u16>>();
+        check::<Rgb<u16>>();
+        check::<Rgba<u16>>();
+    }
+
+    #[test]
+    #[should_panic]
+    fn single_pixel_rejects_extra_channels() {
+        Rgb::from_slice(&[0u8; 4]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn single_pixel_mut_rejects_missing_channels() {
+        Rgb::from_slice_mut(&mut [0u8; 2]);
+    }
 
     #[test]
     fn test_apply_with_alpha_rgba() {

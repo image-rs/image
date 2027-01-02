@@ -1208,12 +1208,6 @@ where
         &self.samples().as_ref()[..self.min_length()]
     }
 
-    pub(crate) fn strides_wh(&self) -> (usize, usize) {
-        // Note `c` stride must be `1` for a valid `View` so we can ignore it here.
-        let (_, w, h) = self.inner.layout.strides_cwh();
-        (w, h)
-    }
-
     /// Return the mutable portion of the buffer that holds sample values.
     ///
     /// This is relevant only when constructed with `FlatSamples::as_view_with_mut_samples`. While
@@ -1526,9 +1520,13 @@ where
         let out_layout = self.inner.layout;
         let out_samples = self.image_mut_slice();
 
+        let channels = usize::from(P::CHANNEL_COUNT);
+        let in_channels_packed = in_layout.channel_stride == 1 || channels == 1;
+
         // Check if we can make use of batch copies, row-by-row.
-        if in_layout.width_stride == usize::from(P::CHANNEL_COUNT)
-            && out_layout.width_stride == usize::from(P::CHANNEL_COUNT)
+        if in_channels_packed
+            && in_layout.width_stride == channels
+            && out_layout.width_stride == channels
         {
             // See `inner_copy_from` where we have the same trick (chunks_exact_mut with 0 stride is
             // not allowed).
@@ -1540,13 +1538,13 @@ where
                 }
             });
 
-            let row_samples = target.width as usize * usize::from(P::CHANNEL_COUNT);
+            let row_samples = target.width as usize * channels;
             for (k, orow) in rows
                 .skip(target.y as usize)
                 .take(target.height as usize)
                 .enumerate()
             {
-                let orow = &mut orow[target.x as usize * usize::from(P::CHANNEL_COUNT)..];
+                let orow = &mut orow[target.x as usize * channels..];
                 let irow = &in_samples[k * in_layout.height_stride..];
                 orow[..row_samples].copy_from_slice(&irow[..row_samples]);
             }
@@ -1554,12 +1552,24 @@ where
             return Ok(());
         }
 
-        for k in 0..target.height {
-            for i in 0..target.width {
-                let iidx = in_layout.in_bounds_index(0, i, k);
-                let oidx = out_layout.in_bounds_index(0, i + x, k + y);
-                out_samples[oidx..][..usize::from(P::CHANNEL_COUNT)]
-                    .copy_from_slice(&in_samples[iidx..][..usize::from(P::CHANNEL_COUNT)]);
+        if in_channels_packed {
+            for k in 0..target.height {
+                for i in 0..target.width {
+                    let iidx = in_layout.in_bounds_index(0, i, k);
+                    let oidx = out_layout.in_bounds_index(0, i + x, k + y);
+                    out_samples[oidx..][..channels]
+                        .copy_from_slice(&in_samples[iidx..][..channels]);
+                }
+            }
+        } else {
+            for k in 0..target.height {
+                for i in 0..target.width {
+                    let iidx = in_layout.in_bounds_index(0, i, k);
+                    let oidx = out_layout.in_bounds_index(0, i + x, k + y);
+                    for (c, out_channel) in out_samples[oidx..][..channels].iter_mut().enumerate() {
+                        *out_channel = in_samples[iidx + c * in_layout.channel_stride];
+                    }
+                }
             }
         }
 
@@ -2113,6 +2123,101 @@ mod tests {
         assert_eq!(
             view.image_slice()[8..].as_chunks::<2>().0,
             [[0xff, 0xfe]; 3],
+        );
+    }
+
+    #[test]
+    fn copy_planar_to_view_mut() {
+        #[rustfmt::skip]
+        let planar_data = [
+            // R plane (2x2)
+            10u8, 20,
+            30, 40,
+            // G plane (2x2)
+            50, 60,
+            70, 80,
+            // B plane (2x2)
+            90, 100,
+            110, 120,
+        ];
+        let src_flat = FlatSamples {
+            samples: &planar_data,
+            layout: SampleLayout {
+                channels: 3,
+                channel_stride: 4,
+                width: 2,
+                width_stride: 1,
+                height: 2,
+                height_stride: 2,
+            },
+            color_hint: None,
+        };
+        let src = src_flat.as_view::<Rgb<u8>>().unwrap();
+
+        let mut dst_flat = FlatSamples {
+            samples: [0u8; 12],
+            layout: SampleLayout::row_major_packed(3, 2, 2),
+            color_hint: None,
+        };
+        let mut dst = dst_flat.as_view_mut::<Rgb<u8>>().unwrap();
+        dst.copy_from(&src, 0, 0).unwrap();
+
+        assert_eq!(
+            dst_flat.samples,
+            [10, 50, 90, 20, 60, 100, 30, 70, 110, 40, 80, 120]
+        );
+    }
+
+    #[test]
+    fn copy_aliased_channels_to_view_mut() {
+        let src_flat = FlatSamples {
+            samples: &[42u8],
+            layout: SampleLayout {
+                channels: 3,
+                channel_stride: 0,
+                width: 2,
+                width_stride: 0,
+                height: 2,
+                height_stride: 0,
+            },
+            color_hint: None,
+        };
+        let src = src_flat.as_view::<Rgb<u8>>().unwrap();
+
+        let mut dst_flat = FlatSamples {
+            samples: [0u8; 12],
+            layout: SampleLayout::row_major_packed(3, 2, 2),
+            color_hint: None,
+        };
+        let mut dst = dst_flat.as_view_mut::<Rgb<u8>>().unwrap();
+        dst.copy_from(&src, 0, 0).unwrap();
+        assert_eq!(dst_flat.samples, [42; 12]);
+
+        // Case where width_stride == CHANNEL_COUNT while channel_stride == 0.
+        let strided_src = FlatSamples {
+            samples: &[10u8, 0, 0, 20, 0, 0, 30, 0, 0, 40],
+            layout: SampleLayout {
+                channels: 3,
+                channel_stride: 0,
+                width: 2,
+                width_stride: 3,
+                height: 2,
+                height_stride: 6,
+            },
+            color_hint: None,
+        };
+        let src = strided_src.as_view::<Rgb<u8>>().unwrap();
+
+        let mut dst_flat = FlatSamples {
+            samples: [0u8; 12],
+            layout: SampleLayout::row_major_packed(3, 2, 2),
+            color_hint: None,
+        };
+        let mut dst = dst_flat.as_view_mut::<Rgb<u8>>().unwrap();
+        dst.copy_from(&src, 0, 0).unwrap();
+        assert_eq!(
+            dst_flat.samples,
+            [10, 10, 10, 20, 20, 20, 30, 30, 30, 40, 40, 40]
         );
     }
 }

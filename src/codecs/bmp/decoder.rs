@@ -1745,6 +1745,9 @@ impl<R: BufRead + Seek> BmpDecoder<R> {
 
         // The height field in an ICO file is doubled to account for the AND mask
         // (whether or not an AND mask is actually present).
+        if self.height < 2 {
+            return Err(DecoderError::InvalidHeight.into());
+        }
         self.height /= 2;
         Ok(())
     }

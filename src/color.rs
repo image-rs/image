@@ -1,6 +1,5 @@
 use std::ops::{Index, IndexMut};
 
-use bytemuck::TransparentWrapper;
 use num_traits::Zero;
 
 use crate::{
@@ -342,6 +341,23 @@ impl TryFrom<ExtendedColorType> for ColorType {
     }
 }
 
+/// Reinterpret whole elements without changing the slice length.
+///
+/// # Safety
+/// Self and T must have identical layout and validity, including when
+/// accessed through shared or mutable references in either direction.
+unsafe trait SameLayout<T>: Sized {
+    fn view(slice: &[T]) -> &[Self] {
+        // SAFETY: SameLayout preserves alignment, size and validity.
+        unsafe { std::slice::from_raw_parts(slice.as_ptr().cast(), slice.len()) }
+    }
+
+    fn view_mut(slice: &mut [T]) -> &mut [Self] {
+        // SAFETY: SameLayout also permits writes, and the borrow stays exclusive.
+        unsafe { std::slice::from_raw_parts_mut(slice.as_mut_ptr().cast(), slice.len()) }
+    }
+}
+
 macro_rules! define_colors {
     {$(
         $(#[$doc:meta])*
@@ -359,7 +375,9 @@ pub struct $ident<T> (pub [T; $channels]);
 
 // SAFETY: Each pixel is repr(transparent) over its only field, a public
 // channel array. Every array value is a valid pixel and vice versa.
-unsafe impl<T> TransparentWrapper<[T; $channels]> for $ident<T> {}
+unsafe impl<T> SameLayout<[T; $channels]> for $ident<T> {}
+// SAFETY: The same layout guarantee holds in reverse.
+unsafe impl<T> SameLayout<$ident<T>> for [T; $channels] {}
 
 impl<T: $($bound+)*> Pixel for $ident<T> {
     type Subpixel = T;
@@ -393,29 +411,29 @@ impl<T: $($bound+)*> Pixel for $ident<T> {
     #[track_caller]
     fn from_slice(slice: &[T]) -> &$ident<T> {
         assert_eq!(slice.len(), $channels);
-        Self::wrap_ref(slice.try_into().unwrap())
+        &Self::pixels_from_channels(slice)[0]
     }
 
     #[track_caller]
     fn from_slice_mut(slice: &mut [T]) -> &mut $ident<T> {
         assert_eq!(slice.len(), $channels);
-        Self::wrap_mut(slice.try_into().unwrap())
+        &mut Self::pixels_from_channels_mut(slice)[0]
     }
 
     fn pixels_from_channels(slice: &[T]) -> &[$ident<T>] {
-        Self::wrap_slice(slice.as_chunks::<$channels>().0)
+        Self::view(slice.as_chunks::<$channels>().0)
     }
 
     fn pixels_from_channels_mut(slice: &mut [T]) -> &mut [$ident<T>] {
-        Self::wrap_slice_mut(slice.as_chunks_mut::<$channels>().0)
+        Self::view_mut(slice.as_chunks_mut::<$channels>().0)
     }
 
     fn pixels_as_channels(slice: &[$ident<T>]) -> &[T] {
-        Self::peel_slice(slice).as_flattened()
+        <[T; $channels]>::view(slice).as_flattened()
     }
 
     fn pixels_as_channels_mut(slice: &mut [$ident<T>]) -> &mut [T] {
-        Self::peel_slice_mut(slice).as_flattened_mut()
+        <[T; $channels]>::view_mut(slice).as_flattened_mut()
     }
 
     fn broadcast(val: T) -> $ident<T> {

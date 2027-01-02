@@ -1356,7 +1356,8 @@ where
         let row_len = width as usize * pix_stride;
         let img_sh = self.width as usize;
 
-        let (sw, sh) = view.strides_wh();
+        let (sc, sw, sh) = view.flat().strides_cwh();
+        let channels_packed = sc == 1 || pix_stride == 1;
         let view_samples: &[_] = view.samples();
         let inner = self.subpixels_mut();
 
@@ -1364,7 +1365,7 @@ where
             |x: u32, y: u32| (y as usize * img_sh + x as usize) * pix_stride;
 
         // Can we use row-by-row byte copy?
-        if sw == pix_stride {
+        if channels_packed && sw == pix_stride {
             for j in 0..height {
                 let start = img_pixel_indices_unchecked(x, j + y);
                 let img_row = &mut inner[start..][..row_len];
@@ -1376,16 +1377,33 @@ where
         }
 
         // Fallback behavior.
-        for j in 0..height {
-            let img_start = img_pixel_indices_unchecked(x, j + y);
-            let img_row = &mut inner[img_start..][..row_len];
-            let pixels = img_row.chunks_exact_mut(pix_stride);
+        if channels_packed {
+            for j in 0..height {
+                let img_start = img_pixel_indices_unchecked(x, j + y);
+                let img_row = &mut inner[img_start..][..row_len];
+                let pixels = img_row.chunks_exact_mut(pix_stride);
 
-            let view_start = j as usize * sh;
+                let view_start = j as usize * sh;
 
-            for (i, sp) in pixels.enumerate() {
-                let view_pixel = &view_samples[i * sw + view_start..][..pix_stride];
-                sp.copy_from_slice(view_pixel);
+                for (i, sp) in pixels.enumerate() {
+                    let view_pixel = &view_samples[i * sw + view_start..][..pix_stride];
+                    sp.copy_from_slice(view_pixel);
+                }
+            }
+        } else {
+            for j in 0..height {
+                let img_start = img_pixel_indices_unchecked(x, j + y);
+                let img_row = &mut inner[img_start..][..row_len];
+                let pixels = img_row.chunks_exact_mut(pix_stride);
+
+                let view_start = j as usize * sh;
+
+                for (i, sp) in pixels.enumerate() {
+                    let view_pixel_start = i * sw + view_start;
+                    for (c, channel) in sp.iter_mut().enumerate() {
+                        *channel = view_samples[view_pixel_start + c * sc];
+                    }
+                }
             }
         }
 
@@ -2541,6 +2559,98 @@ mod test {
             target.iter().copied().map(usize::from).sum::<usize>(),
             255 + 9 + 8
         );
+    }
+
+    #[test]
+    fn copy_from_planar() {
+        #[rustfmt::skip]
+        let sample_data = [
+            // R plane (2x2)
+            10, 20,
+            30, 40,
+            // G plane (2x2)
+            50, 60,
+            70, 80,
+            // B plane (2x2)
+            90, 100,
+            110, 120,
+        ];
+
+        let samples = crate::flat::FlatSamples {
+            samples: &sample_data,
+            layout: crate::flat::SampleLayout {
+                channels: 3,
+                channel_stride: 4,
+                width: 2,
+                width_stride: 1,
+                height: 2,
+                height_stride: 2,
+            },
+            color_hint: None,
+        };
+
+        let source = samples.as_view::<Rgb<u8>>().unwrap();
+        let mut target = RgbImage::new(4, 4);
+        assert!(target.copy_from(&source, 1, 1).is_ok());
+
+        assert_eq!(*target.get_pixel(1, 1), Rgb([10, 50, 90]));
+        assert_eq!(*target.get_pixel(2, 1), Rgb([20, 60, 100]));
+        assert_eq!(*target.get_pixel(1, 2), Rgb([30, 70, 110]));
+        assert_eq!(*target.get_pixel(2, 2), Rgb([40, 80, 120]));
+
+        // Also test a sub-view of the planar image.
+        let sub = source.view(Rect::from_xy_ranges(1..2, 0..2));
+        let mut sub_target = RgbImage::new(2, 2);
+        assert!(sub_target.copy_from(&*sub, 0, 0).is_ok());
+        assert_eq!(*sub_target.get_pixel(0, 0), Rgb([20, 60, 100]));
+        assert_eq!(*sub_target.get_pixel(0, 1), Rgb([40, 80, 120]));
+    }
+
+    #[test]
+    fn copy_from_aliased_channels() {
+        let samples = crate::flat::FlatSamples {
+            samples: &[42u8],
+            layout: crate::flat::SampleLayout {
+                channels: 3,
+                channel_stride: 0,
+                width: 2,
+                width_stride: 0,
+                height: 2,
+                height_stride: 0,
+            },
+            color_hint: None,
+        };
+
+        let source = samples.as_view::<Rgb<u8>>().unwrap();
+        let mut target = RgbImage::new(2, 2);
+        assert!(target.copy_from(&source, 0, 0).is_ok());
+
+        for p in target.pixels() {
+            assert_eq!(*p, Rgb([42, 42, 42]));
+        }
+
+        // Case where width_stride == CHANNEL_COUNT while channel_stride == 0.
+        let row_strided_samples = crate::flat::FlatSamples {
+            samples: &[10u8, 0, 0, 20, 0, 0, 30, 0, 0, 40],
+            layout: crate::flat::SampleLayout {
+                channels: 3,
+                channel_stride: 0,
+                width: 2,
+                width_stride: 3,
+                height: 2,
+                height_stride: 6,
+            },
+            color_hint: None,
+        };
+
+        let source = row_strided_samples.as_view::<Rgb<u8>>().unwrap();
+        let mut target = RgbImage::new(2, 2);
+        assert!(target.copy_from(&source, 0, 0).is_ok());
+
+        assert_eq!(*target.get_pixel(0, 0), Rgb([10, 10, 10]));
+        assert_eq!(*target.get_pixel(1, 0), Rgb([20, 20, 20]));
+        assert_eq!(*target.get_pixel(0, 1), Rgb([30, 30, 30]));
+        assert_eq!(*target.get_pixel(1, 1), Rgb([40, 40, 40]));
     }
 
     #[test]

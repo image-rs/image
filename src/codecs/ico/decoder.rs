@@ -702,4 +702,37 @@ mod test {
         let mut r = std::io::Cursor::new(&data);
         assert!(read_entries(&mut r, SpecCompliance::Strict).is_err());
     }
+
+    #[test]
+    fn ico_bmp_height_below_two_returns_error() {
+        let make_ico = |bi_height: i32, pixels: &[u8]| {
+            let bytes_in_res = (40 + pixels.len()) as u32;
+            let mut data = vec![
+                0, 0, 1, 0, 1, 0, // ICONDIR: type=ICO, count=1
+                1, 1, 0, 0, 1, 0, 24, 0, // ICONDIRENTRY: 1x1, 24bpp
+            ];
+            data.extend_from_slice(&bytes_in_res.to_le_bytes());
+            data.extend_from_slice(&22u32.to_le_bytes()); // offset
+            data.extend_from_slice(&40u32.to_le_bytes()); // biSize
+            data.extend_from_slice(&1i32.to_le_bytes()); // biWidth
+            data.extend_from_slice(&bi_height.to_le_bytes());
+            data.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+            data.extend_from_slice(&24u16.to_le_bytes()); // biBitCount
+            data.extend_from_slice(&[0u8; 24]);
+            data.extend_from_slice(pixels);
+            data
+        };
+
+        for bad_height in [1, -1] {
+            let data = make_ico(bad_height, &[0u8; 4]);
+            assert!(IcoDecoder::new(std::io::Cursor::new(&data)).is_err());
+        }
+
+        let valid = make_ico(2, &[0u8; 8]);
+        let mut decoder = IcoDecoder::new(std::io::Cursor::new(&valid)).unwrap();
+        let layout = decoder.prepare_image().unwrap();
+        assert_eq!(layout.layout.dimensions(), (1, 1));
+        let mut buf = vec![0u8; usize::try_from(layout.total_bytes()).unwrap()];
+        assert!(decoder.read_image(&mut buf).is_ok());
+    }
 }
